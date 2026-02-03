@@ -1,8 +1,10 @@
 import { BoxRenderable, MouseButton, MouseEvent, RGBA, TextAttributes } from "@opentui/core"
-import { For, createMemo, createSignal, onCleanup, type JSX } from "solid-js"
+import { For, Show, createMemo, createResource, createSignal, onCleanup, type JSX } from "solid-js"
 import { useTheme, tint } from "@tui/context/theme"
 import { Sound } from "@tui/util/sound"
 import { logo } from "@/cli/logo"
+import { Logo as LogoConfig } from "@/cli/logo"
+import { useSDK } from "@tui/context/sdk"
 
 // Shadow markers (rendered chars in parens):
 // _ = full shadow cell (space with bg=shadow)
@@ -390,8 +392,21 @@ function bloom(x: number, y: number, frame: Frame) {
   return lerp(item.force, item.force * 0.18, p) * lerp(0.72, 1.1, bias) * flash
 }
 
+// Strip ANSI escape codes from text (TUI uses its own color system)
+const ANSI_REGEX = /\x1b\[[0-9;]*m/g
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_REGEX, "")
+}
+
 export function Logo() {
   const { theme } = useTheme()
+  const sdk = useSDK()
+
+  const [customLogo] = createResource(async () => {
+    const result = await sdk.client.config.logo({}).catch(() => null)
+    return result?.data
+  })
+
   const [rings, setRings] = createSignal<Ring[]>([])
   const [hold, setHold] = createSignal<Hold>()
   const [release, setRelease] = createSignal<Release>()
@@ -608,26 +623,45 @@ export function Logo() {
   }
 
   return (
-    <box ref={(item: BoxRenderable) => (box = item)}>
-      <box
-        position="absolute"
-        top={0}
-        left={0}
-        width={FULL[0]?.length ?? 0}
-        height={FULL.length}
-        zIndex={1}
-        onMouse={mouse}
-      />
-      <For each={logo.left}>
-        {(line, index) => (
-          <box flexDirection="row" gap={1}>
-            <box flexDirection="row">{renderLine(line, index(), theme.textMuted, false, 0, frame(), dusk())}</box>
-            <box flexDirection="row">
-              {renderLine(logo.right[index()], index(), theme.text, true, LEFT + GAP, frame(), dusk())}
-            </box>
+    <Show when={!customLogo()?.disabled} fallback={null}>
+      <Show
+        when={customLogo()?.content}
+        fallback={
+          <box ref={(item: BoxRenderable) => (box = item)}>
+            <box
+              position="absolute"
+              top={0}
+              left={0}
+              width={FULL[0]?.length ?? 0}
+              height={FULL.length}
+              zIndex={1}
+              onMouse={mouse}
+            />
+            <For each={logo.left}>
+              {(line, index) => (
+                <box flexDirection="row" gap={1}>
+                  <box flexDirection="row">{renderLine(line, index(), theme.textMuted, false, 0, frame(), dusk())}</box>
+                  <box flexDirection="row">
+                    {renderLine(logo.right[index()], index(), theme.text, true, LEFT + GAP, frame(), dusk())}
+                  </box>
+                </box>
+              )}
+            </For>
           </box>
-        )}
-      </For>
-    </box>
+        }
+      >
+        <box>
+          <For each={stripAnsi(customLogo()!.content!).split("\n")}>
+            {(line) => (
+              <box flexDirection="row">
+                <text fg={theme.text} selectable={false}>
+                  {line}
+                </text>
+              </box>
+            )}
+          </For>
+        </box>
+      </Show>
+    </Show>
   )
 }
