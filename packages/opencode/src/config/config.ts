@@ -1348,20 +1348,10 @@ export namespace Config {
           } catch (err) {}
         }
       }
-      // Resolve relative instruction paths from the config file's directory
       if (data.instructions) {
         const configDir = path.dirname(configFilepath)
         data.instructions = data.instructions.map((instruction) => {
-          // Skip URLs, absolute paths, home-relative paths, and glob patterns without relative prefix
-          if (
-            instruction.startsWith("http://") ||
-            instruction.startsWith("https://") ||
-            path.isAbsolute(instruction) ||
-            instruction.startsWith("~/") ||
-            (!instruction.startsWith("./") && !instruction.startsWith("../"))
-          ) {
-            return instruction
-          }
+          if (!instruction.startsWith("./") && !instruction.startsWith("../")) return instruction
           return path.resolve(configDir, instruction)
         })
       }
