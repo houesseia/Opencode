@@ -99,6 +99,8 @@ export namespace Config {
     // Global user config overrides remote config.
     result = mergeConfigConcatArrays(result, await global())
 
+    const stop = getConfigStop(result.configBoundary)
+
     // Custom config path overrides global config.
     if (Flag.OPENCODE_CONFIG) {
       result = mergeConfigConcatArrays(result, await loadFile(Flag.OPENCODE_CONFIG))
@@ -108,7 +110,7 @@ export namespace Config {
     // Project config overrides global and remote config.
     if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
       for (const file of ["opencode.jsonc", "opencode.json"]) {
-        const found = await Filesystem.findUp(file, Instance.directory, Instance.worktree)
+        const found = await Filesystem.findUp(file, Instance.directory, stop)
         for (const resolved of found.toReversed()) {
           result = mergeConfigConcatArrays(result, await loadFile(resolved))
         }
@@ -127,7 +129,7 @@ export namespace Config {
             Filesystem.up({
               targets: [".opencode"],
               start: Instance.directory,
-              stop: Instance.worktree,
+              stop,
             }),
           )
         : []),
@@ -948,6 +950,11 @@ export namespace Config {
   })
   export type Layout = z.infer<typeof Layout>
 
+  export const ConfigBoundary = z.enum(["current", "home", "root", "none"]).meta({
+    ref: "ConfigBoundaryConfig",
+  })
+  export type ConfigBoundary = z.infer<typeof ConfigBoundary>
+
   export const Provider = ModelsDev.Provider.partial()
     .extend({
       whitelist: z.array(z.string()).optional(),
@@ -1150,6 +1157,11 @@ export namespace Config {
         ),
       instructions: z.array(z.string()).optional().describe("Additional instruction files or patterns to include"),
       layout: Layout.optional().describe("@deprecated Always uses stretch layout."),
+      configBoundary: ConfigBoundary.optional().describe(
+        "Controls how far up the filesystem to search for parent configs. " +
+          "'current' (default) stops at git root or /. 'home' stops at $HOME. " +
+          "'root' goes to /. 'none' disables parent config inheritance.",
+      ),
       permission: Permission.optional(),
       tools: z.record(z.string(), z.boolean()).optional(),
       enterprise: z
@@ -1191,6 +1203,25 @@ export namespace Config {
     })
 
   export type Info = z.output<typeof Info>
+
+  /**
+   * Returns the stop directory for config/instruction discovery based on configBoundary.
+   * Env var OPENCODE_CONFIG_BOUNDARY takes precedence over config value.
+   */
+  export function getConfigStop(boundary?: ConfigBoundary): string {
+    const effective = Flag.OPENCODE_CONFIG_BOUNDARY ?? boundary ?? "current"
+    switch (effective) {
+      case "none":
+        return Instance.directory
+      case "home":
+        return Global.Path.home
+      case "root":
+        return "/"
+      case "current":
+      default:
+        return Instance.worktree
+    }
+  }
 
   export const global = lazy(async () => {
     let result: Info = pipe(
