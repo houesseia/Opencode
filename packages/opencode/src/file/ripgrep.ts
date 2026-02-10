@@ -224,7 +224,7 @@ export namespace Ripgrep {
   }) {
     input.signal?.throwIfAborted()
 
-    const follow = input.follow ?? (await Config.get()).follow_symlinks
+    const follow = input.follow ?? (await Config.get().catch(() => undefined))?.follow_symlinks
     const args = [await filepath(), "--files", "--glob=!.git/*"]
     if (follow) args.push("--follow")
     if (input.hidden !== false) args.push("--hidden")
@@ -341,7 +341,7 @@ export namespace Ripgrep {
     limit?: number
     follow?: boolean
   }) {
-    const follow = input.follow ?? (await Config.get()).follow_symlinks
+    const follow = input.follow ?? (await Config.get().catch(() => undefined))?.follow_symlinks
     const args = [`${await filepath()}`, "--json", "--hidden", "--glob=!.git/*"]
     if (follow) args.push("--follow")
 
