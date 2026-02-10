@@ -10,6 +10,7 @@ import ignore from "ignore"
 import path from "path"
 import z from "zod"
 import { Global } from "../global"
+import { Config } from "../config/config"
 import { Instance } from "../project/instance"
 import { Filesystem } from "../util/filesystem"
 import { Log } from "../util/log"
@@ -383,8 +384,9 @@ export namespace File {
 
             next.dirs = Array.from(dirs).toSorted()
           } else {
+            const config = await Config.get()
             const seen = new Set<string>()
-            for await (const file of Ripgrep.files({ cwd: Instance.directory })) {
+            for await (const file of Ripgrep.files({ cwd: Instance.directory, follow: config.follow_symlinks })) {
               next.files.push(file)
               let current = file
               while (true) {

@@ -6,6 +6,7 @@ import { Ripgrep } from "../../file/ripgrep"
 import { LSP } from "../../lsp"
 import { Instance } from "../../project/instance"
 import { lazy } from "../../util/lazy"
+import { Config } from "../../config/config"
 
 export const FileRoutes = lazy(() =>
   new Hono()
@@ -34,10 +35,12 @@ export const FileRoutes = lazy(() =>
       ),
       async (c) => {
         const pattern = c.req.valid("query").pattern
+        const config = await Config.get()
         const result = await Ripgrep.search({
           cwd: Instance.directory,
           pattern,
           limit: 10,
+          follow: config.follow_symlinks,
         })
         return c.json(result)
       },

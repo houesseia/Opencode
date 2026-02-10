@@ -13,6 +13,7 @@ import { text } from "node:stream/consumers"
 
 import { ZipReader, BlobReader, BlobWriter } from "@zip.js/zip.js"
 import { Log } from "@/util/log"
+import { Config } from "@/config/config"
 
 export namespace Ripgrep {
   const log = Log.create({ service: "ripgrep" })
@@ -276,7 +277,10 @@ export namespace Ripgrep {
 
   export async function tree(input: { cwd: string; limit?: number; signal?: AbortSignal }) {
     log.info("tree", input)
-    const files = await Array.fromAsync(Ripgrep.files({ cwd: input.cwd, signal: input.signal }))
+    const config = await Config.get()
+    const files = await Array.fromAsync(
+      Ripgrep.files({ cwd: input.cwd, follow: config.follow_symlinks, signal: input.signal }),
+    )
     interface Node {
       name: string
       children: Map<string, Node>
