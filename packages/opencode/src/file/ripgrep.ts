@@ -224,8 +224,9 @@ export namespace Ripgrep {
   }) {
     input.signal?.throwIfAborted()
 
+    const follow = input.follow ?? (await Config.get()).follow_symlinks
     const args = [await filepath(), "--files", "--glob=!.git/*"]
-    if (input.follow) args.push("--follow")
+    if (follow) args.push("--follow")
     if (input.hidden !== false) args.push("--hidden")
     if (input.maxDepth !== undefined) args.push(`--max-depth=${input.maxDepth}`)
     if (input.glob) {
@@ -277,10 +278,7 @@ export namespace Ripgrep {
 
   export async function tree(input: { cwd: string; limit?: number; signal?: AbortSignal }) {
     log.info("tree", input)
-    const config = await Config.get()
-    const files = await Array.fromAsync(
-      Ripgrep.files({ cwd: input.cwd, follow: config.follow_symlinks, signal: input.signal }),
-    )
+    const files = await Array.fromAsync(Ripgrep.files({ cwd: input.cwd, signal: input.signal }))
     interface Node {
       name: string
       children: Map<string, Node>
@@ -343,8 +341,9 @@ export namespace Ripgrep {
     limit?: number
     follow?: boolean
   }) {
+    const follow = input.follow ?? (await Config.get()).follow_symlinks
     const args = [`${await filepath()}`, "--json", "--hidden", "--glob=!.git/*"]
-    if (input.follow) args.push("--follow")
+    if (follow) args.push("--follow")
 
     if (input.glob) {
       for (const g of input.glob) {
