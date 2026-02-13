@@ -6,7 +6,7 @@ import { createStore } from "solid-js/store"
 import { useModels } from "@/context/models"
 import { useProviders } from "@/hooks/use-providers"
 import { Persist, persisted } from "@/utils/persist"
-import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "./model-variant"
+import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "@opencode-ai/shared/util/model-variant"
 import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 
@@ -319,6 +319,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             selected: this.selected(),
             configured: this.configured(),
           })
+        },
+        effective() {
+          return this.current()
         },
         list() {
           const item = current()
