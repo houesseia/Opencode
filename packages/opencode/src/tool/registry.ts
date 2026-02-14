@@ -47,6 +47,7 @@ import { AppFileSystem } from "../filesystem"
 import { Agent } from "../agent/agent"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
+import { ContextUsageTool } from "./context"
 
 export namespace ToolRegistry {
   const log = Log.create({ service: "tool.registry" })
@@ -191,6 +192,7 @@ export namespace ToolRegistry {
             question: Tool.init(question),
             lsp: Tool.init(lsptool),
             plan: Tool.init(plan),
+            context: Tool.init(ContextUsageTool),
           })
 
           return {
@@ -207,6 +209,7 @@ export namespace ToolRegistry {
               tool.task,
               tool.fetch,
               tool.todo,
+              tool.context,
               tool.search,
               tool.code,
               tool.skill,
