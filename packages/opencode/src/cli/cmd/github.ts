@@ -282,7 +282,7 @@ export const GithubInstallCommand = cmd({
               throw new UI.CancelledError()
             }
             const isGHES = parsed.host !== "github.com"
-            return { owner: parsed.owner, repo: parsed.repo, root: Instance.worktree, isGHES }
+            return { owner: parsed.owner, repo: parsed.repo, host: parsed.host, root: Instance.worktree, isGHES }
           }
 
           async function promptProvider() {
