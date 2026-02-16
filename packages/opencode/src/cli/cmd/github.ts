@@ -274,14 +274,15 @@ export const GithubInstallCommand = cmd({
               throw new UI.CancelledError()
             }
 
-            // Get repo info
+            // Get repo info - use parseGitRemote to support any host (GHES)
             const info = (await Git.run(["remote", "get-url", "origin"], { cwd: Instance.worktree })).text().trim()
-            const parsed = parseGitHubRemote(info)
+            const parsed = parseGitRemote(info)
             if (!parsed) {
               prompts.log.error(`Could not find git repository. Please run this command from a git repository.`)
               throw new UI.CancelledError()
             }
-            return { owner: parsed.owner, repo: parsed.repo, root: Instance.worktree }
+            const isGHES = parsed.host !== "github.com"
+            return { owner: parsed.owner, repo: parsed.repo, root: Instance.worktree, isGHES }
           }
 
           async function promptProvider() {
@@ -336,6 +337,13 @@ export const GithubInstallCommand = cmd({
           }
 
           async function installGitHubApp() {
+            if (app.isGHES) {
+              prompts.log.info(
+                "GitHub Enterprise Server detected. The opencode GitHub App is only available on github.com. The workflow will use `use_github_token: true`.",
+              )
+              return
+            }
+
             const s = prompts.spinner()
             s.start("Installing GitHub app")
 
@@ -394,6 +402,19 @@ export const GithubInstallCommand = cmd({
                 ? ""
                 : `\n        env:${providers[provider].env.map((e) => `\n          ${e}: \${{ secrets.${e} }}`).join("")}`
 
+            const permissions = app.isGHES
+              ? `    permissions:
+      contents: write
+      pull-requests: write
+      issues: write`
+              : `    permissions:
+      id-token: write
+      contents: read
+      pull-requests: read
+      issues: read`
+
+            const useGithubTokenStr = app.isGHES ? `\n          use_github_token: "true"` : ""
+
             await Filesystem.write(
               path.join(app.root, WORKFLOW_FILE),
               `name: opencode
@@ -412,11 +433,7 @@ jobs:
       contains(github.event.comment.body, ' /opencode') ||
       startsWith(github.event.comment.body, '/opencode')
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
-      pull-requests: read
-      issues: read
+${permissions}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -426,7 +443,7 @@ jobs:
       - name: Run opencode
         uses: anomalyco/opencode/github@latest${envStr}
         with:
-          model: ${provider}/${model}`,
+          model: ${provider}/${model}${useGithubTokenStr}`,
             )
 
             prompts.log.success(`Added workflow file: "${WORKFLOW_FILE}"`)
