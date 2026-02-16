@@ -531,7 +531,7 @@ export const GithubRunCommand = cmd({
       const gitStatus = (args: string[]) => Git.run(args, { cwd: Instance.worktree })
       const commitChanges = async (summary: string, actor?: string) => {
         const args = ["commit", "-m", summary]
-        if (actor) args.push("-m", `Co-authored-by: ${actor} <${actor}@users.noreply.github.com>`)
+        if (actor) args.push("-m", `Co-authored-by: ${actor} <${getNoreplyEmail(actor, ghUrls.host)}>`)
         await gitRun(args)
       }
 
@@ -1087,7 +1087,7 @@ export const GithubRunCommand = cmd({
         if (isMock) return
 
         console.log("Configuring git...")
-        const config = "http.https://github.com/.extraheader"
+        const config = `http.${ghUrls.serverUrl}/.extraheader`
         // actions/checkout@v6 no longer stores credentials in .git/config,
         // so this may not exist - use nothrow() to handle gracefully
         const ret = await gitStatus(["config", "--local", "--get", config])
@@ -1100,12 +1100,12 @@ export const GithubRunCommand = cmd({
 
         await gitRun(["config", "--local", config, `AUTHORIZATION: basic ${newCredentials}`])
         await gitRun(["config", "--global", "user.name", AGENT_USERNAME])
-        await gitRun(["config", "--global", "user.email", `${AGENT_USERNAME}@users.noreply.github.com`])
+        await gitRun(["config", "--global", "user.email", getNoreplyEmail(AGENT_USERNAME, ghUrls.host)])
       }
 
       async function restoreGitConfig() {
         if (gitConfig === undefined) return
-        const config = "http.https://github.com/.extraheader"
+        const config = `http.${ghUrls.serverUrl}/.extraheader`
         await gitRun(["config", "--local", config, gitConfig])
       }
 
@@ -1133,7 +1133,7 @@ export const GithubRunCommand = cmd({
         const localBranch = generateBranchName("pr")
         const depth = Math.max(pr.commits.totalCount, 20)
 
-        await gitRun(["remote", "add", "fork", `https://github.com/${pr.headRepository.nameWithOwner}.git`])
+        await gitRun(["remote", "add", "fork", `${ghUrls.serverUrl}/${pr.headRepository.nameWithOwner}.git`])
         await gitRun(["fetch", "fork", `--depth=${depth}`, remoteBranch])
         await gitRun(["checkout", "-b", localBranch, `fork/${remoteBranch}`])
         return localBranch
