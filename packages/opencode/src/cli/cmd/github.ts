@@ -535,14 +535,16 @@ export const GithubInstallCommand = cmd({
             s.start("Creating GitHub App on your GHES instance")
 
             const result = await new Promise<AppManifestResult>((resolve, reject) => {
+              let server: ReturnType<typeof Bun.serve>
+
               const timeout = setTimeout(() => {
                 server.stop()
                 reject(new Error("Timed out waiting for GitHub App creation (5 minutes)"))
               }, 5 * 60 * 1000)
 
-              const server = Bun.serve({
+              server = Bun.serve({
                 port: 0,
-                fetch(req) {
+                fetch(req): Response | Promise<Response> {
                   const url = new URL(req.url)
 
                   if (url.pathname === "/callback") {
@@ -556,7 +558,7 @@ export const GithubInstallCommand = cmd({
                     // Exchange code for app credentials
                     ;(async () => {
                       try {
-                        const response = await fetch(`${ghesUrl}/api/v3/app-manifests/${code}/conversions`, {
+                        const response = await globalThis.fetch(`${ghesUrl}/api/v3/app-manifests/${code}/conversions`, {
                           method: "POST",
                           headers: { Accept: "application/vnd.github+json" },
                         })
@@ -583,9 +585,9 @@ export const GithubInstallCommand = cmd({
                   }
 
                   // Serve the auto-POST form at root
-                  const callbackUrl = `http://localhost:${server.port}/callback`
+                  const callbackUrl: string = `http://localhost:${server.port}/callback`
                   const manifestWithRedirect = { ...manifest, redirect_url: callbackUrl }
-                  const manifestJson = JSON.stringify(manifestWithRedirect)
+                  const manifestJson: string = JSON.stringify(manifestWithRedirect)
                   return new Response(buildManifestFormHTML(ghesUrl, manifestJson), {
                     headers: { "Content-Type": "text/html" },
                   })
