@@ -40,10 +40,22 @@ export namespace Log {
 
   export const Default = create({ service: "default" })
 
+  export type Rotate =
+    | {
+        kind: "startup"
+        retention?: number
+      }
+    | {
+        kind: "daily"
+        retention?: number
+      }
+
   export interface Options {
     print: boolean
     dev?: boolean
     level?: Level
+    path?: string
+    rotate?: Rotate
   }
 
   let logpath = ""
@@ -55,35 +67,80 @@ export namespace Log {
     return msg.length
   }
 
-  export async function init(options: Options) {
-    if (options.level) level = options.level
-    cleanup(Global.Path.log)
-    if (options.print) return
-    logpath = path.join(
-      Global.Path.log,
-      options.dev ? "dev.log" : new Date().toISOString().split(".")[0].replace(/:/g, "") + ".log",
+  let deadline = 0
+  let writer: ReturnType<ReturnType<typeof Bun.file>["writer"]> | undefined
+
+  function today() {
+    const d = new Date()
+    return (
+      d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0")
     )
-    const logfile = Bun.file(logpath)
-    await fs.truncate(logpath).catch(() => {})
-    const writer = logfile.writer()
-    write = async (msg: any) => {
-      const num = writer.write(msg)
-      writer.flush()
-      return num
-    }
   }
 
-  async function cleanup(dir: string) {
-    const glob = new Bun.Glob("????-??-??T??????.log")
+  function midnight() {
+    const d = new Date()
+    d.setHours(24, 0, 0, 0)
+    return d.getTime()
+  }
+
+  async function createWriter(filepath: string, truncate?: boolean) {
+    if (writer) writer.end()
+    logpath = filepath
+    if (truncate) await fs.truncate(filepath).catch(() => {})
+    writer = Bun.file(filepath).writer()
+  }
+
+  function flushWriter(msg: any) {
+    const num = writer!.write(msg)
+    writer!.flush()
+    return num
+  }
+
+  async function rotate(dir: string) {
+    if (Date.now() < deadline && writer) return
+    deadline = midnight()
+    await createWriter(path.join(dir, `opencode-${today()}.log`))
+  }
+
+  const writeStrategies: Record<Rotate["kind"], (options: Options) => Promise<void>> = {
+    async startup(options) {
+      const dir = options.path ?? Global.Path.log
+      const retention = options.rotate?.retention ?? 10
+      cleanup(dir, retention)
+      const name = options.dev ? "dev.log" : new Date().toISOString().split(".")[0].replace(/:/g, "") + ".log"
+      await createWriter(path.join(dir, name), true)
+      write = flushWriter
+    },
+    async daily(options) {
+      const dir = options.path ?? Global.Path.log
+      const retention = options.rotate?.retention ?? 7
+      await fs.mkdir(dir, { recursive: true })
+      await rotate(dir)
+      cleanup(dir, retention)
+      write = (msg: any) => {
+        rotate(dir)
+        return flushWriter(msg)
+      }
+    },
+  }
+
+  export async function init(options: Options) {
+    if (options.level) level = options.level
+    if (options.print) return
+    return writeStrategies[options.rotate?.kind ?? "startup"](options)
+  }
+
+  async function cleanup(dir: string, retention: number) {
+    const glob = new Bun.Glob("*[0-9]*.log")
     const files = await Array.fromAsync(
       glob.scan({
         cwd: dir,
         absolute: true,
       }),
     )
-    if (files.length <= 5) return
-
-    const filesToDelete = files.slice(0, -10)
+    if (files.length <= retention) return
+    files.sort()
+    const filesToDelete = files.slice(0, -retention)
     await Promise.all(filesToDelete.map((file) => fs.unlink(file).catch(() => {})))
   }
 

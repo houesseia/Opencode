@@ -71,6 +71,11 @@ const cli = yargs(hideBin(process.argv))
         if (Installation.isLocal()) return "DEBUG"
         return "INFO"
       })(),
+      path: process.env.OPENCODE_LOG_PATH || undefined,
+      rotate:
+        process.env.OPENCODE_LOG_ROTATE === "daily"
+          ? { kind: "daily", retention: Number(process.env.OPENCODE_LOG_RETENTION) || undefined }
+          : undefined,
     })
 
     process.env.AGENT = "1"
