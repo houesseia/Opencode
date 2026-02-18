@@ -3,6 +3,7 @@ import { batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { usePlatform } from "@/context/platform"
 import { Persist, persisted } from "@/utils/persist"
+import { normalizeWorktreePath } from "@/utils/worktree-path"
 import { checkServerHealth } from "@/utils/server-health"
 
 type StoredProject = { worktree: string; expanded: boolean }
@@ -38,6 +39,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         list: [] as string[],
         currentSidecarUrl: "",
         projects: {} as Record<string, StoredProject[]>,
+        hiddenProjects: {} as Record<string, string[]>,
         lastProject: {} as Record<string, string>,
       }),
     )
@@ -157,6 +159,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
 
     const origin = createMemo(() => projectsKey(state.active))
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
+    const hiddenProjectsList = createMemo(() => store.hiddenProjects[origin()] ?? [])
     const isLocal = createMemo(() => origin() === "local")
 
     return {
@@ -181,38 +184,55 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
           const key = origin()
           if (!key) return
           const current = store.projects[key] ?? []
-          if (current.find((x) => x.worktree === directory)) return
-          setStore("projects", key, [{ worktree: directory, expanded: true }, ...current])
+          const normalized = normalizeWorktreePath(directory)
+          const hidden = store.hiddenProjects[key] ?? []
+          const hiddenIndex = hidden.findIndex((x) => normalizeWorktreePath(x) === normalized)
+          if (hiddenIndex !== -1)
+            setStore(
+              "hiddenProjects",
+              key,
+              hidden.filter((_, i) => i !== hiddenIndex),
+            )
+          if (current.find((x) => normalizeWorktreePath(x.worktree) === normalized)) return
+          setStore("projects", key, [{ worktree: normalized, expanded: true }, ...current])
         },
         close(directory: string) {
           const key = origin()
           if (!key) return
           const current = store.projects[key] ?? []
+          const normalized = normalizeWorktreePath(directory)
+          const hidden = store.hiddenProjects[key] ?? []
+          if (!hidden.find((x) => normalizeWorktreePath(x) === normalized)) {
+            setStore("hiddenProjects", key, [...hidden, normalized])
+          }
           setStore(
             "projects",
             key,
-            current.filter((x) => x.worktree !== directory),
+            current.filter((x) => normalizeWorktreePath(x.worktree) !== normalized),
           )
         },
         expand(directory: string) {
           const key = origin()
           if (!key) return
           const current = store.projects[key] ?? []
-          const index = current.findIndex((x) => x.worktree === directory)
+          const normalized = normalizeWorktreePath(directory)
+          const index = current.findIndex((x) => normalizeWorktreePath(x.worktree) === normalized)
           if (index !== -1) setStore("projects", key, index, "expanded", true)
         },
         collapse(directory: string) {
           const key = origin()
           if (!key) return
           const current = store.projects[key] ?? []
-          const index = current.findIndex((x) => x.worktree === directory)
+          const normalized = normalizeWorktreePath(directory)
+          const index = current.findIndex((x) => normalizeWorktreePath(x.worktree) === normalized)
           if (index !== -1) setStore("projects", key, index, "expanded", false)
         },
         move(directory: string, toIndex: number) {
           const key = origin()
           if (!key) return
           const current = store.projects[key] ?? []
-          const fromIndex = current.findIndex((x) => x.worktree === directory)
+          const normalized = normalizeWorktreePath(directory)
+          const fromIndex = current.findIndex((x) => normalizeWorktreePath(x.worktree) === normalized)
           if (fromIndex === -1 || fromIndex === toIndex) return
           const result = [...current]
           const [item] = result.splice(fromIndex, 1)
@@ -227,7 +247,14 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         touch(directory: string) {
           const key = origin()
           if (!key) return
-          setStore("lastProject", key, directory)
+          const normalized = normalizeWorktreePath(directory)
+          const current = store.projects[key] ?? []
+          const match = current.find((x) => normalizeWorktreePath(x.worktree) === normalized)
+          setStore("lastProject", key, match?.worktree ?? normalized)
+        },
+        hidden(directory: string) {
+          const normalized = normalizeWorktreePath(directory)
+          return hiddenProjectsList().some((worktree) => normalizeWorktreePath(worktree) === normalized)
         },
       },
     }

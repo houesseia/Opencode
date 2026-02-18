@@ -18,6 +18,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { Persist, persisted } from "@/utils/persist"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { decode64 } from "@/utils/base64"
+import { sameWorktreePath } from "@/utils/worktree-path"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
 import { Button } from "@opencode-ai/ui/button"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -507,20 +508,28 @@ export default function Layout(props: ParentProps) {
         if (value.dir) return
 
         const last = server.projects.last()
+        if (!last) {
+          setState("autoselect", false)
+          return
+        }
 
         if (value.list.length === 0) {
-          if (!last) return
           setState("autoselect", false)
           openProject(last, false)
           navigateToProject(last)
           return
         }
 
-        const next = value.list.find((project) => project.worktree === last) ?? value.list[0]
-        if (!next) return
+        const next = value.list.find((project) => sameWorktreePath(project.worktree, last))
         setState("autoselect", false)
-        openProject(next.worktree, false)
-        navigateToProject(next.worktree)
+        if (next) {
+          openProject(next.worktree, false)
+          navigateToProject(next.worktree)
+          return
+        }
+
+        openProject(last, false)
+        navigateToProject(last)
       },
     ),
   )

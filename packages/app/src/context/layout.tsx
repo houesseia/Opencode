@@ -1,5 +1,5 @@
 import { createStore, produce } from "solid-js/store"
-import { batch, createEffect, createMemo, onCleanup, onMount, type Accessor } from "solid-js"
+import { batch, createEffect, createMemo, onCleanup, onMount, untrack, type Accessor } from "solid-js"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
@@ -8,6 +8,7 @@ import { usePlatform } from "./platform"
 import { Project } from "@opencode-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
 import { same } from "@/utils/same"
+import { normalizeWorktreePath } from "@/utils/worktree-path"
 import { createScrollPersistence, type SessionScroll } from "./layout-scroll"
 
 const AVATAR_COLOR_KEYS = ["pink", "mint", "orange", "purple", "cyan", "lime"] as const
@@ -361,14 +362,21 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       for (const project of globalSync.data.project) {
         const sandboxes = project.sandboxes ?? []
         for (const sandbox of sandboxes) {
-          map.set(sandbox, project.worktree)
+          map.set(normalizeWorktreePath(sandbox), normalizeWorktreePath(project.worktree))
         }
       }
       return map
     })
 
-    const rootFor = (directory: string) => {
+    const [sync, setSync] = createStore({
+      hydrated: {} as Record<string, boolean>,
+    })
+
+    const syncKey = createMemo(() => server.url)
+
+    const rootFor = (_directory: string) => {
       const map = roots()
+      const directory = normalizeWorktreePath(_directory)
       if (map.size === 0) return directory
 
       const visited = new Set<string>()
@@ -390,23 +398,47 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     }
 
     createEffect(() => {
-      const projects = server.projects.list()
-      const seen = new Set(projects.map((project) => project.worktree))
+      const key = syncKey()
+      if (!key) return
+      if (sync.hydrated[key]) return
+
+      const worktrees = globalSync.data.project
+        .filter((project) => project.id !== "global")
+        .map((project) => project.worktree)
+        .filter((worktree): worktree is string => !!worktree)
+      const raw = new Map(worktrees.map((worktree) => [normalizeWorktreePath(worktree), worktree]))
+      const known = new Set(worktrees.map(rootFor))
+      if (known.size === 0) return
+
+      const projects = untrack(() => server.projects.list())
+      const seen = new Set(projects.map((project) => normalizeWorktreePath(project.worktree)))
 
       batch(() => {
         for (const project of projects) {
+          const worktree = normalizeWorktreePath(project.worktree)
           const root = rootFor(project.worktree)
-          if (root === project.worktree) continue
+          if (root === worktree) continue
 
           server.projects.close(project.worktree)
 
+          if (server.projects.hidden(raw.get(root) ?? root)) continue
+
           if (!seen.has(root)) {
-            server.projects.open(root)
+            server.projects.open(raw.get(root) ?? root)
             seen.add(root)
           }
 
-          if (project.expanded) server.projects.expand(root)
+          if (project.expanded) server.projects.expand(raw.get(root) ?? root)
         }
+
+        for (const worktree of known) {
+          if (seen.has(worktree)) continue
+          if (server.projects.hidden(raw.get(worktree) ?? worktree)) continue
+          server.projects.open(raw.get(worktree) ?? worktree)
+          seen.add(worktree)
+        }
+
+        setSync("hydrated", key, true)
       })
     })
 
