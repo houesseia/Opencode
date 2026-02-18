@@ -1,5 +1,5 @@
 import type { Ghostty, Terminal as Term, FitAddon } from "ghostty-web"
-import { ComponentProps, createEffect, createSignal, onCleanup, onMount, splitProps } from "solid-js"
+import { ComponentProps, createEffect, createMemo, createSignal, onCleanup, onMount, splitProps } from "solid-js"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { monoFontFamily, useSettings } from "@/context/settings"
@@ -40,6 +40,20 @@ type TerminalColors = {
   foreground: string
   cursor: string
   selectionBackground: string
+}
+
+interface GhosttyTerminalImpl {
+  startRenderLoop: () => void
+  isDisposed: boolean
+  isOpen: boolean
+  renderer: {
+    render: (wasmTerm: unknown, force: boolean, viewportY: number, term: unknown, scrollbarOpacity: number) => void
+  }
+  wasmTerm: { getCursor: () => { x: number; y: number } }
+  lastCursorY: number
+  cursorMoveEmitter: { fire: () => void }
+  viewportY: number
+  scrollbarOpacity: number
 }
 
 const DEFAULT_TERMINAL_COLORS: Record<"light" | "dark", TerminalColors> = {
@@ -371,6 +385,35 @@ export const Terminal = (props: TerminalProps) => {
       fitAddon = fit
       serializeAddon = serializer
 
+      const termImpl = t as unknown as GhosttyTerminalImpl
+
+      let lastFrame = 0
+      let frameId: number | undefined
+      const interval = createMemo(() => {
+        const fps = settings.appearance.terminalFps()
+        return fps === 0 ? 0 : 1000 / fps
+      })
+
+      termImpl.startRenderLoop = function () {
+        const throttledLoop = () => {
+          if (termImpl.isDisposed || !termImpl.isOpen) return
+
+          const now = performance.now()
+          const ms = interval()
+          if (ms === 0 || now - lastFrame >= ms) {
+            if (ms > 0) lastFrame = now
+            termImpl.renderer.render(termImpl.wasmTerm, false, termImpl.viewportY, termImpl, termImpl.scrollbarOpacity)
+            const cursor = termImpl.wasmTerm.getCursor()
+            if (cursor.y !== termImpl.lastCursorY) {
+              termImpl.lastCursorY = cursor.y
+              termImpl.cursorMoveEmitter.fire()
+            }
+          }
+          frameId = requestAnimationFrame(throttledLoop)
+        }
+        throttledLoop()
+      }
+
       t.open(container)
       useTerminalUiBindings({ container, term: t, cleanups, handlePointerDown, handleLinkClick })
 
@@ -394,6 +437,13 @@ export const Terminal = (props: TerminalProps) => {
         }
       })
       cleanups.push(() => disposeIfDisposable(onKey))
+
+      cleanups.push(() => {
+        if (frameId !== undefined) {
+          cancelAnimationFrame(frameId)
+        }
+      })
+
 
       const startResize = () => {
         fit.observeResize()
