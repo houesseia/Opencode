@@ -733,6 +733,81 @@ export namespace SessionPrompt {
     return Provider.defaultModel()
   }
 
+  type MCPContent =
+    | { type: "text"; text: string }
+    | { type: "image"; mimeType: string; data: string }
+    | {
+        type: "resource"
+        resource: {
+          uri: string
+          text?: string
+          blob?: string
+          mimeType?: string
+        }
+      }
+
+  export function normalizeMcpResultContent(input: { content: MCPContent[]; sessionID: string; messageID: string }) {
+    const text: string[] = []
+    const attachments: MessageV2.FilePart[] = []
+    let hasImage = false
+
+    for (const item of input.content) {
+      if (item.type === "text") {
+        text.push(item.text)
+        continue
+      }
+      if (item.type === "image") {
+        hasImage = true
+        attachments.push({
+          id: Identifier.ascending("part"),
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          type: "file",
+          mime: item.mimeType,
+          url: `data:${item.mimeType};base64,${item.data}`,
+        })
+        continue
+      }
+      if (item.type !== "resource") continue
+
+      if (item.resource.text) {
+        text.push(item.resource.text)
+      }
+      if (item.resource.blob) {
+        if (item.resource.mimeType?.startsWith("image/")) hasImage = true
+        attachments.push({
+          id: Identifier.ascending("part"),
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          type: "file",
+          mime: item.resource.mimeType ?? "application/octet-stream",
+          url: `data:${item.resource.mimeType ?? "application/octet-stream"};base64,${item.resource.blob}`,
+          filename: item.resource.uri,
+        })
+      }
+    }
+
+    return {
+      text,
+      attachments,
+      hasImage,
+    }
+  }
+
+  export function normalizeMcpOutput(input: {
+    model: Provider.Model
+    output: string
+    attachments: MessageV2.FilePart[]
+    isError?: boolean
+  }) {
+    if (input.output.trim()) return input.output
+    if (input.isError) return ProviderTransform.TOOL_ERROR_FALLBACK_TEXT
+    if (ProviderTransform.isKimiK25(input.model) && input.attachments.length > 0) {
+      return ProviderTransform.KIMI_TOOL_RESULT_FALLBACK_TEXT
+    }
+    return input.output
+  }
+
   /** @internal Exported for testing */
   export async function resolveTools(input: {
     agent: Agent.Info
@@ -898,7 +973,6 @@ export namespace SessionPrompt {
           }
         }
 
-        const truncated = await Truncate.output(textParts.join("\n\n"), {}, input.agent)
         const metadata = {
           ...(result.metadata ?? {}),
           truncated: truncated.truncated,
@@ -908,8 +982,8 @@ export namespace SessionPrompt {
         return {
           title: "",
           metadata,
-          output: truncated.content,
-          attachments,
+          output,
+          attachments: normalized.attachments,
           content: result.content, // directly return content to preserve ordering when outputting to model
         }
       }
