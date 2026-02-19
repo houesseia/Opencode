@@ -28,9 +28,9 @@ function globalFiles() {
   return files
 }
 
-async function resolveRelative(instruction: string): Promise<string[]> {
+async function resolveRelative(instruction: string, stop: string): Promise<string[]> {
   if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
-    return Filesystem.globUp(instruction, Instance.directory, Instance.worktree).catch(() => [])
+    return Filesystem.globUp(instruction, Instance.directory, stop).catch(() => [])
   }
   if (!Flag.OPENCODE_CONFIG_DIR) {
     log.warn(
@@ -71,10 +71,11 @@ export namespace InstructionPrompt {
   export async function systemPaths() {
     const config = await Config.get()
     const paths = new Set<string>()
+    const stop = Config.getConfigStop(config.configBoundary)
 
     if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
       for (const file of FILES) {
-        const matches = await Filesystem.findUp(file, Instance.directory, Instance.worktree)
+        const matches = await Filesystem.findUp(file, Instance.directory, stop)
         if (matches.length > 0) {
           matches.forEach((p) => {
             paths.add(path.resolve(p))
@@ -105,7 +106,7 @@ export namespace InstructionPrompt {
                 onlyFiles: true,
               }),
             ).catch(() => [])
-          : await resolveRelative(instruction)
+          : await resolveRelative(instruction, stop)
         matches.forEach((p) => {
           paths.add(path.resolve(p))
         })
