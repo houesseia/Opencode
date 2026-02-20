@@ -198,6 +198,18 @@ export function getToolInfo(tool: string, input: any = {}): ToolInfo {
         title: i18n.t("ui.tool.webfetch"),
         subtitle: input.url,
       }
+    case "websearch":
+      return {
+        icon: "mcp",
+        title: i18n.t("ui.tool.websearch"),
+        subtitle: typeof input.query === "string" ? input.query : undefined,
+      }
+    case "codesearch":
+      return {
+        icon: "mcp",
+        title: i18n.t("ui.tool.codesearch"),
+        subtitle: typeof input.query === "string" ? input.query : undefined,
+      }
     case "task":
       return {
         icon: "task",
@@ -253,127 +265,7 @@ export function getToolInfo(tool: string, input: any = {}): ToolInfo {
   }
 }
 
-const CONTEXT_GROUP_TOOLS = new Set(["read", "glob", "grep", "list"])
-const HIDDEN_TOOLS = new Set(["todowrite", "todoread"])
 
-function list<T>(value: T[] | undefined | null, fallback: T[]) {
-  if (Array.isArray(value)) return value
-  return fallback
-}
-
-function renderable(part: PartType) {
-  if (part.type === "tool") {
-    if (HIDDEN_TOOLS.has(part.tool)) return false
-    if (part.tool === "question") return part.state.status !== "pending" && part.state.status !== "running"
-    return true
-  }
-  if (part.type === "text") return !!part.text?.trim()
-  if (part.type === "reasoning") return !!part.text?.trim()
-  return !!PART_MAPPING[part.type]
-}
-
-export function AssistantParts(props: {
-  messages: AssistantMessage[]
-  showAssistantCopyPartID?: string | null
-  working?: boolean
-}) {
-  const data = useData()
-  const emptyParts: PartType[] = []
-
-  const grouped = createMemo(() => {
-    const keys: string[] = []
-    const items: Record<
-      string,
-      { type: "part"; part: PartType; message: AssistantMessage } | { type: "context"; parts: ToolPart[] }
-    > = {}
-    const push = (
-      key: string,
-      item: { type: "part"; part: PartType; message: AssistantMessage } | { type: "context"; parts: ToolPart[] },
-    ) => {
-      keys.push(key)
-      items[key] = item
-    }
-
-    const parts = props.messages.flatMap((message) =>
-      list(data.store.part?.[message.id], emptyParts)
-        .filter(renderable)
-        .map((part) => ({ message, part })),
-    )
-
-    let start = -1
-
-    const flush = (end: number) => {
-      if (start < 0) return
-      const first = parts[start]
-      const last = parts[end]
-      if (!first || !last) {
-        start = -1
-        return
-      }
-      push(`context:${first.part.id}`, {
-        type: "context",
-        parts: parts
-          .slice(start, end + 1)
-          .map((x) => x.part)
-          .filter((part): part is ToolPart => isContextGroupTool(part)),
-      })
-      start = -1
-    }
-
-    parts.forEach((item, index) => {
-      if (isContextGroupTool(item.part)) {
-        if (start < 0) start = index
-        return
-      }
-
-      flush(index - 1)
-      push(`part:${item.message.id}:${item.part.id}`, { type: "part", part: item.part, message: item.message })
-    })
-
-    flush(parts.length - 1)
-
-    return { keys, items }
-  })
-
-  const last = createMemo(() => grouped().keys.at(-1))
-
-  return (
-    <For each={grouped().keys}>
-      {(key) => {
-        const item = createMemo(() => grouped().items[key])
-        const ctx = createMemo(() => {
-          const value = item()
-          if (!value) return
-          if (value.type !== "context") return
-          return value
-        })
-        const part = createMemo(() => {
-          const value = item()
-          if (!value) return
-          if (value.type !== "part") return
-          return value
-        })
-        const tail = createMemo(() => last() === key)
-        return (
-          <>
-            <Show when={ctx()}>
-              {(entry) => <ContextToolGroup parts={entry().parts} busy={props.working && tail()} />}
-            </Show>
-            <Show when={part()}>
-              {(entry) => (
-                <Part
-                  part={entry().part}
-                  message={entry().message}
-                  showAssistantCopyPartID={props.showAssistantCopyPartID}
-                />
-              )}
-            </Show>
-          </>
-        )
-      }}
-    </For>
-  )
-}
 
 function isContextGroupTool(part: PartType): part is ToolPart {
   return part.type === "tool" && CONTEXT_GROUP_TOOLS.has(part.tool)
@@ -446,10 +338,14 @@ function contextToolSummary(parts: ToolPart[]) {
   const read = parts.filter((part) => part.tool === "read").length
   const search = parts.filter((part) => part.tool === "glob" || part.tool === "grep").length
   const list = parts.filter((part) => part.tool === "list").length
+  const websearch = parts.filter((part) => part.tool === "websearch").length
+  const codesearch = parts.filter((part) => part.tool === "codesearch").length
   return [
     read ? `${read} ${read === 1 ? "read" : "reads"}` : undefined,
     search ? `${search} ${search === 1 ? "search" : "searches"}` : undefined,
     list ? `${list} ${list === 1 ? "list" : "lists"}` : undefined,
+    websearch ? `${websearch} web ${websearch === 1 ? "search" : "searches"}` : undefined,
+    codesearch ? `${codesearch} code ${codesearch === 1 ? "search" : "searches"}` : undefined,
   ].filter((value): value is string => !!value)
 }
 
