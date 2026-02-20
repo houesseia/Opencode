@@ -1043,25 +1043,301 @@ export default function Page() {
                       content = el
                       autoScroll.contentRef(el)
 
-                      const root = scroller
-                      if (root) scheduleScrollState(root)
-                    }}
-                    turnStart={store.turnStart}
-                    onRenderEarlier={() => setStore("turnStart", 0)}
-                    historyMore={historyMore()}
-                    historyLoading={historyLoading()}
-                    onLoadEarlier={() => {
-                      const id = params.id
-                      if (!id) return
-                      setStore("turnStart", 0)
-                      sync.session.history.loadMore(id)
-                    }}
-                    renderedUserMessages={renderedUserMessages()}
-                    anchor={anchor}
-                    onRegisterMessage={scrollSpy.register}
-                    onUnregisterMessage={scrollSpy.unregister}
-                    lastUserMessageID={lastUserMessage()?.id}
-                  />
+                          if (!(nested instanceof HTMLElement)) {
+                            markScrollGesture(root)
+                            return
+                          }
+
+                          const max = nested.scrollHeight - nested.clientHeight
+                          if (max <= 1) {
+                            markScrollGesture(root)
+                            return
+                          }
+
+                          const delta =
+                            e.deltaMode === 1
+                              ? e.deltaY * 40
+                              : e.deltaMode === 2
+                                ? e.deltaY * root.clientHeight
+                                : e.deltaY
+                          if (!delta) return
+
+                          if (delta < 0) {
+                            if (nested.scrollTop + delta <= 0) markScrollGesture(root)
+                            return
+                          }
+
+                          const remaining = max - nested.scrollTop
+                          if (delta > remaining) markScrollGesture(root)
+                        }}
+                        onTouchStart={(e) => {
+                          touchGesture = e.touches[0]?.clientY
+                        }}
+                        onTouchMove={(e) => {
+                          const next = e.touches[0]?.clientY
+                          const prev = touchGesture
+                          touchGesture = next
+                          if (next === undefined || prev === undefined) return
+
+                          const delta = prev - next
+                          if (!delta) return
+
+                          const root = e.currentTarget
+                          const target = e.target instanceof Element ? e.target : undefined
+                          const nested = target?.closest("[data-scrollable]")
+                          if (!nested || nested === root) {
+                            markScrollGesture(root)
+                            return
+                          }
+
+                          if (!(nested instanceof HTMLElement)) {
+                            markScrollGesture(root)
+                            return
+                          }
+
+                          const max = nested.scrollHeight - nested.clientHeight
+                          if (max <= 1) {
+                            markScrollGesture(root)
+                            return
+                          }
+
+                          if (delta < 0) {
+                            if (nested.scrollTop + delta <= 0) markScrollGesture(root)
+                            return
+                          }
+
+                          const remaining = max - nested.scrollTop
+                          if (delta > remaining) markScrollGesture(root)
+                        }}
+                        onTouchEnd={() => {
+                          touchGesture = undefined
+                        }}
+                        onTouchCancel={() => {
+                          touchGesture = undefined
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.target !== e.currentTarget) return
+                          markScrollGesture(e.currentTarget)
+                        }}
+                        onScroll={(e) => {
+                          scheduleScrollState(e.currentTarget)
+                          if (!hasScrollGesture()) return
+                          autoScroll.handleScroll()
+                          markScrollGesture(e.currentTarget)
+                          if (isDesktop()) scheduleScrollSpy(e.currentTarget)
+                        }}
+                        onClick={autoScroll.handleInteraction}
+                        class="relative min-w-0 w-full h-full overflow-y-auto custom-scroller"
+                        style={{ "--session-title-height": info()?.title || info()?.parentID ? "40px" : "0px" }}
+                      >
+                        <Show when={info()?.title || info()?.parentID}>
+                          <div
+                            classList={{
+                              "sticky top-0 z-30 bg-background-stronger": true,
+                              "w-full": true,
+                              "px-4 md:px-6": true,
+                              "md:max-w-200 md:mx-auto 3xl:max-w-[1200px] 4xl:max-w-[1600px] 5xl:max-w-[1900px]":
+                                centered(),
+                            }}
+                          >
+                            <div class="h-10 w-full flex items-center justify-between gap-2">
+                              <div class="flex items-center gap-1 min-w-0 flex-1">
+                                <Show when={info()?.parentID}>
+                                  <IconButton
+                                    tabIndex={-1}
+                                    icon="arrow-left"
+                                    variant="ghost"
+                                    onClick={() => {
+                                      navigate(`/${params.dir}/session/${info()?.parentID}`)
+                                    }}
+                                    aria-label={language.t("common.goBack")}
+                                  />
+                                </Show>
+                                <Show when={info()?.title || title.editing}>
+                                  <Show
+                                    when={title.editing}
+                                    fallback={
+                                      <h1
+                                        class="text-16-medium text-text-strong truncate min-w-0"
+                                        onDblClick={openTitleEditor}
+                                      >
+                                        {info()?.title}
+                                      </h1>
+                                    }
+                                  >
+                                    <InlineInput
+                                      ref={(el) => {
+                                        titleRef = el
+                                      }}
+                                      value={title.draft}
+                                      disabled={title.saving}
+                                      class="text-16-medium text-text-strong grow-1 min-w-0"
+                                      onInput={(event) => setTitle("draft", event.currentTarget.value)}
+                                      onKeyDown={(event) => {
+                                        event.stopPropagation()
+                                        if (event.key === "Enter") {
+                                          event.preventDefault()
+                                          void saveTitleEditor()
+                                          return
+                                        }
+                                        if (event.key === "Escape") {
+                                          event.preventDefault()
+                                          closeTitleEditor()
+                                        }
+                                      }}
+                                      onBlur={() => closeTitleEditor()}
+                                    />
+                                  </Show>
+                                </Show>
+                              </div>
+                              <Show when={params.id}>
+                                {(id) => (
+                                  <div class="shrink-0 flex items-center">
+                                    <DropdownMenu
+                                      open={title.menuOpen}
+                                      onOpenChange={(open) => setTitle("menuOpen", open)}
+                                    >
+                                      <Tooltip value={language.t("common.moreOptions")} placement="top">
+                                        <DropdownMenu.Trigger
+                                          as={IconButton}
+                                          icon="dot-grid"
+                                          variant="ghost"
+                                          class="size-6 rounded-md data-[expanded]:bg-surface-base-active"
+                                          aria-label={language.t("common.moreOptions")}
+                                        />
+                                      </Tooltip>
+                                      <DropdownMenu.Portal>
+                                        <DropdownMenu.Content
+                                          onCloseAutoFocus={(event) => {
+                                            if (!title.pendingRename) return
+                                            event.preventDefault()
+                                            setTitle("pendingRename", false)
+                                            openTitleEditor()
+                                          }}
+                                        >
+                                          <DropdownMenu.Item
+                                            onSelect={() => {
+                                              setTitle({ pendingRename: true, menuOpen: false })
+                                            }}
+                                          >
+                                            <DropdownMenu.ItemLabel>
+                                              {language.t("common.rename")}
+                                            </DropdownMenu.ItemLabel>
+                                          </DropdownMenu.Item>
+                                          <DropdownMenu.Item onSelect={() => void archiveSession(id())}>
+                                            <DropdownMenu.ItemLabel>
+                                              {language.t("common.archive")}
+                                            </DropdownMenu.ItemLabel>
+                                          </DropdownMenu.Item>
+                                          <DropdownMenu.Separator />
+                                          <DropdownMenu.Item
+                                            onSelect={() => dialog.show(() => <DialogDeleteSession sessionID={id()} />)}
+                                          >
+                                            <DropdownMenu.ItemLabel>
+                                              {language.t("common.delete")}
+                                            </DropdownMenu.ItemLabel>
+                                          </DropdownMenu.Item>
+                                        </DropdownMenu.Content>
+                                      </DropdownMenu.Portal>
+                                    </DropdownMenu>
+                                  </div>
+                                )}
+                              </Show>
+                            </div>
+                          </div>
+                        </Show>
+
+                        <div
+                          ref={(el) => {
+                            content = el
+                            autoScroll.contentRef(el)
+
+                            const root = scroller
+                            if (root) scheduleScrollState(root)
+                          }}
+                          role="log"
+                          class="flex flex-col gap-12 items-start justify-start pb-[calc(var(--prompt-height,8rem)+64px)] md:pb-[calc(var(--prompt-height,10rem)+64px)] transition-[margin]"
+                          classList={{
+                            "w-full": true,
+                            "md:max-w-200 md:mx-auto 3xl:max-w-[1200px] 4xl:max-w-[1600px] 5xl:max-w-[1900px]":
+                              centered(),
+                            "mt-0.5": centered(),
+                            "mt-0": !centered(),
+                          }}
+                        >
+                          <Show when={store.turnStart > 0}>
+                            <div class="w-full flex justify-center">
+                              <Button
+                                variant="ghost"
+                                size="large"
+                                class="text-12-medium opacity-50"
+                                onClick={() => setStore("turnStart", 0)}
+                              >
+                                {language.t("session.messages.renderEarlier")}
+                              </Button>
+                            </div>
+                          </Show>
+                          <Show when={historyMore()}>
+                            <div class="w-full flex justify-center">
+                              <Button
+                                variant="ghost"
+                                size="large"
+                                class="text-12-medium opacity-50"
+                                disabled={historyLoading()}
+                                onClick={() => {
+                                  const id = params.id
+                                  if (!id) return
+                                  setStore("turnStart", 0)
+                                  sync.session.history.loadMore(id)
+                                }}
+                              >
+                                {historyLoading()
+                                  ? language.t("session.messages.loadingEarlier")
+                                  : language.t("session.messages.loadEarlier")}
+                              </Button>
+                            </div>
+                          </Show>
+                          <For each={renderedUserMessages()}>
+                            {(message) => {
+                              if (import.meta.env.DEV) {
+                                onMount(() => {
+                                  const id = params.id
+                                  if (!id) return
+                                  navMark({ dir: params.dir, to: id, name: "session:first-turn-mounted" })
+                                })
+                              }
+
+                              return (
+                                <div
+                                  id={anchor(message.id)}
+                                  data-message-id={message.id}
+                                  classList={{
+                                    "min-w-0 w-full max-w-full": true,
+                                    "md:max-w-200 3xl:max-w-[1200px] 4xl:max-w-[1600px] 5xl:max-w-[1900px]": centered(),
+                                  }}
+                                >
+                                  <SessionTurn
+                                    sessionID={params.id!}
+                                    messageID={message.id}
+                                    lastUserMessageID={lastUserMessage()?.id}
+                                    stepsExpanded={store.expanded[message.id] ?? false}
+                                    onStepsExpandedToggle={() =>
+                                      setStore("expanded", message.id, (open: boolean | undefined) => !open)
+                                    }
+                                    classes={{
+                                      root: "min-w-0 w-full relative",
+                                      content: "flex flex-col justify-between !overflow-visible",
+                                      container: "w-full px-4 md:px-6",
+                                    }}
+                                  />
+                                </div>
+                              )
+                            }}
+                          </For>
+                        </div>
+                      </div>
+                    </div>
+                  </Show>
                 </Show>
               </Match>
               <Match when={true}>
@@ -1115,7 +1391,760 @@ export default function Page() {
           </Show>
         </div>
 
-        <SessionSidePanel reviewPanel={reviewPanel} activeDiff={tree.activeDiff} focusReviewDiff={focusReviewDiff} />
+        {/* Desktop side panel - hidden on mobile */}
+        <Show when={isDesktop() && layout.fileTree.opened()}>
+          <aside
+            id="review-panel"
+            aria-label={language.t("session.panel.reviewAndFiles")}
+            class="relative flex-1 min-w-0 h-full border-l border-border-weak-base flex"
+          >
+            <div class="flex-1 min-w-0 h-full">
+              <Show
+                when={fileTreeTab() === "changes"}
+                fallback={
+                  <DragDropProvider
+                    onDragStart={handleDragStart}
+                    onDragEnd={handleDragEnd}
+                    onDragOver={handleDragOver}
+                    collisionDetector={closestCenter}
+                  >
+                    <DragDropSensors />
+                    <ConstrainDragYAxis />
+                    <Tabs value={activeTab()} onChange={openTab}>
+                      <div class="sticky top-0 shrink-0 flex">
+                        <Tabs.List
+                          ref={(el: HTMLDivElement) => {
+                            let scrollTimeout: number | undefined
+                            let prevScrollWidth = el.scrollWidth
+                            let prevContextOpen = contextOpen()
+
+                            const handler = () => {
+                              if (scrollTimeout !== undefined) clearTimeout(scrollTimeout)
+                              scrollTimeout = window.setTimeout(() => {
+                                const scrollWidth = el.scrollWidth
+                                const clientWidth = el.clientWidth
+                                const currentContextOpen = contextOpen()
+
+                                // Only scroll when a tab is added (width increased), not on removal
+                                if (scrollWidth > prevScrollWidth) {
+                                  if (!prevContextOpen && currentContextOpen) {
+                                    // Context tab was opened, scroll to first
+                                    el.scrollTo({
+                                      left: 0,
+                                      behavior: "smooth",
+                                    })
+                                  } else if (scrollWidth > clientWidth) {
+                                    // File tab was added, scroll to rightmost
+                                    el.scrollTo({
+                                      left: scrollWidth - clientWidth,
+                                      behavior: "smooth",
+                                    })
+                                  }
+                                }
+                                // When width decreases (tab removed), don't scroll - let browser handle it naturally
+
+                                prevScrollWidth = scrollWidth
+                                prevContextOpen = currentContextOpen
+                              }, 0)
+                            }
+
+                            const wheelHandler = (e: WheelEvent) => {
+                              // Enable horizontal scrolling with mouse wheel
+                              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                                el.scrollLeft += e.deltaY > 0 ? 50 : -50
+                                e.preventDefault()
+                              }
+                            }
+
+                            el.addEventListener("wheel", wheelHandler, { passive: false })
+
+                            const observer = new MutationObserver(handler)
+                            observer.observe(el, { childList: true })
+
+                            onCleanup(() => {
+                              el.removeEventListener("wheel", wheelHandler)
+                              observer.disconnect()
+                              if (scrollTimeout !== undefined) clearTimeout(scrollTimeout)
+                            })
+                          }}
+                        >
+                          <Show when={contextOpen()}>
+                            <Tabs.Trigger
+                              value="context"
+                              closeButton={
+                                <Tooltip value={language.t("common.closeTab")} placement="bottom">
+                                  <IconButton
+                                    icon="close-small"
+                                    variant="ghost"
+                                    class="h-5 w-5"
+                                    onClick={() => tabs().close("context")}
+                                    aria-label={language.t("common.closeTab")}
+                                  />
+                                </Tooltip>
+                              }
+                              hideCloseButton
+                              onMiddleClick={() => tabs().close("context")}
+                            >
+                              <div class="flex items-center gap-2">
+                                <SessionContextUsage variant="indicator" />
+                                <div>{language.t("session.tab.context")}</div>
+                              </div>
+                            </Tabs.Trigger>
+                          </Show>
+                          <SortableProvider ids={openedTabs()}>
+                            <For each={openedTabs()}>
+                              {(tab) => <SortableTab tab={tab} onTabClose={tabs().close} />}
+                            </For>
+                          </SortableProvider>
+                          <StickyAddButton>
+                            <TooltipKeybind
+                              title={language.t("command.file.open")}
+                              keybind={command.keybind("file.open")}
+                              class="flex items-center"
+                            >
+                              <IconButton
+                                icon="plus-small"
+                                variant="ghost"
+                                iconSize="large"
+                                onClick={() =>
+                                  dialog.show(() => <DialogSelectFile mode="files" onOpenFile={() => showAllFiles()} />)
+                                }
+                                aria-label={language.t("command.file.open")}
+                              />
+                            </TooltipKeybind>
+                          </StickyAddButton>
+                        </Tabs.List>
+                      </div>
+
+                      <Tabs.Content value="empty" class="flex flex-col h-full overflow-hidden contain-strict">
+                        <Show when={activeTab() === "empty"}>
+                          <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                            <div class="h-full px-6 pb-42 flex flex-col items-center justify-center text-center gap-6">
+                              <Mark class="w-14 opacity-10" />
+                              <div class="text-14-regular text-text-weak max-w-56">
+                                {language.t("session.files.selectToOpen")}
+                              </div>
+                            </div>
+                          </div>
+                        </Show>
+                      </Tabs.Content>
+
+                      <Show when={contextOpen()}>
+                        <Tabs.Content value="context" class="flex flex-col h-full overflow-hidden contain-strict">
+                          <Show when={activeTab() === "context"}>
+                            <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                              <SessionContextTab
+                                messages={messages}
+                                visibleUserMessages={visibleUserMessages}
+                                view={view}
+                                info={info}
+                              />
+                            </div>
+                          </Show>
+                        </Tabs.Content>
+                      </Show>
+
+                      <For each={openedTabs()}>
+                        {(tab) => {
+                          let scroll: HTMLDivElement | undefined
+                          let scrollFrame: number | undefined
+                          let pending: { x: number; y: number } | undefined
+                          let codeScroll: HTMLElement[] = []
+
+                          const path = createMemo(() => file.pathFromTab(tab))
+                          const state = createMemo(() => {
+                            const p = path()
+                            if (!p) return
+                            return file.get(p)
+                          })
+                          const contents = createMemo(() => state()?.content?.content ?? "")
+                          const cacheKey = createMemo(() => checksum(contents()))
+                          const isImage = createMemo(() => {
+                            const c = state()?.content
+                            return (
+                              c?.encoding === "base64" &&
+                              c?.mimeType?.startsWith("image/") &&
+                              c?.mimeType !== "image/svg+xml"
+                            )
+                          })
+                          const isSvg = createMemo(() => {
+                            const c = state()?.content
+                            return c?.mimeType === "image/svg+xml"
+                          })
+                          const isBinary = createMemo(() => state()?.content?.type === "binary")
+                          const svgContent = createMemo(() => {
+                            if (!isSvg()) return
+                            const c = state()?.content
+                            if (!c) return
+                            if (c.encoding !== "base64") return c.content
+                            return decode64(c.content)
+                          })
+
+                          const svgDecodeFailed = createMemo(() => {
+                            if (!isSvg()) return false
+                            const c = state()?.content
+                            if (!c) return false
+                            if (c.encoding !== "base64") return false
+                            return svgContent() === undefined
+                          })
+
+                          const svgToast = { shown: false }
+                          createEffect(() => {
+                            if (!svgDecodeFailed()) return
+                            if (svgToast.shown) return
+                            svgToast.shown = true
+                            showToast({
+                              variant: "error",
+                              title: language.t("toast.file.loadFailed.title"),
+                              description: "Invalid base64 content.",
+                            })
+                          })
+                          const svgPreviewUrl = createMemo(() => {
+                            if (!isSvg()) return
+                            const c = state()?.content
+                            if (!c) return
+                            if (c.encoding === "base64") return `data:image/svg+xml;base64,${c.content}`
+                            return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(c.content)}`
+                          })
+                          const imageDataUrl = createMemo(() => {
+                            if (!isImage()) return
+                            const c = state()?.content
+                            return `data:${c?.mimeType};base64,${c?.content}`
+                          })
+                          const selectedLines = createMemo(() => {
+                            const p = path()
+                            if (!p) return null
+                            if (file.ready()) return file.selectedLines(p) ?? null
+                            return handoff.session.get(sessionKey())?.files[p] ?? null
+                          })
+
+                          let wrap: HTMLDivElement | undefined
+
+                          const fileComments = createMemo(() => {
+                            const p = path()
+                            if (!p) return []
+                            return comments.list(p)
+                          })
+
+                          const commentedLines = createMemo(() => fileComments().map((comment) => comment.selection))
+
+                          const [note, setNote] = createStore({
+                            openedComment: null as string | null,
+                            commenting: null as SelectedLineRange | null,
+                            draft: "",
+                            positions: {} as Record<string, number>,
+                            draftTop: undefined as number | undefined,
+                          })
+
+                          const openedComment = () => note.openedComment
+                          const setOpenedComment = (
+                            value:
+                              | typeof note.openedComment
+                              | ((value: typeof note.openedComment) => typeof note.openedComment),
+                          ) => setNote("openedComment", value)
+
+                          const commenting = () => note.commenting
+                          const setCommenting = (
+                            value: typeof note.commenting | ((value: typeof note.commenting) => typeof note.commenting),
+                          ) => setNote("commenting", value)
+
+                          const draft = () => note.draft
+                          const setDraft = (
+                            value: typeof note.draft | ((value: typeof note.draft) => typeof note.draft),
+                          ) => setNote("draft", value)
+
+                          const positions = () => note.positions
+                          const setPositions = (
+                            value: typeof note.positions | ((value: typeof note.positions) => typeof note.positions),
+                          ) => setNote("positions", value)
+
+                          const draftTop = () => note.draftTop
+                          const setDraftTop = (
+                            value: typeof note.draftTop | ((value: typeof note.draftTop) => typeof note.draftTop),
+                          ) => setNote("draftTop", value)
+
+                          const commentLabel = (range: SelectedLineRange) => {
+                            const start = Math.min(range.start, range.end)
+                            const end = Math.max(range.start, range.end)
+                            if (start === end) return `line ${start}`
+                            return `lines ${start}-${end}`
+                          }
+
+                          const getRoot = () => {
+                            const el = wrap
+                            if (!el) return
+
+                            const host = el.querySelector("diffs-container")
+                            if (!(host instanceof HTMLElement)) return
+
+                            const root = host.shadowRoot
+                            if (!root) return
+
+                            return root
+                          }
+
+                          const findMarker = (root: ShadowRoot, range: SelectedLineRange) => {
+                            const line = Math.max(range.start, range.end)
+                            const node = root.querySelector(`[data-line="${line}"]`)
+                            if (!(node instanceof HTMLElement)) return
+                            return node
+                          }
+
+                          const markerTop = (wrapper: HTMLElement, marker: HTMLElement) => {
+                            const wrapperRect = wrapper.getBoundingClientRect()
+                            const rect = marker.getBoundingClientRect()
+                            return rect.top - wrapperRect.top + Math.max(0, (rect.height - 20) / 2)
+                          }
+
+                          const updateComments = () => {
+                            const el = wrap
+                            const root = getRoot()
+                            if (!el || !root) {
+                              setPositions({})
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            const next: Record<string, number> = {}
+                            for (const comment of fileComments()) {
+                              const marker = findMarker(root, comment.selection)
+                              if (!marker) continue
+                              next[comment.id] = markerTop(el, marker)
+                            }
+
+                            setPositions(next)
+
+                            const range = commenting()
+                            if (!range) {
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            const marker = findMarker(root, range)
+                            if (!marker) {
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            setDraftTop(markerTop(el, marker))
+                          }
+
+                          const scheduleComments = () => {
+                            requestAnimationFrame(updateComments)
+                          }
+
+                          createEffect(() => {
+                            fileComments()
+                            scheduleComments()
+                          })
+
+                          createEffect(() => {
+                            const range = commenting()
+                            scheduleComments()
+                            if (!range) return
+                            setDraft("")
+                          })
+
+                          createEffect(() => {
+                            const focus = comments.focus()
+                            const p = path()
+                            if (!focus || !p) return
+                            if (focus.file !== p) return
+                            if (activeTab() !== tab) return
+
+                            const target = fileComments().find((comment) => comment.id === focus.id)
+                            if (!target) return
+
+                            setOpenedComment(target.id)
+                            setCommenting(null)
+                            file.setSelectedLines(p, target.selection)
+                            requestAnimationFrame(() => comments.clearFocus())
+                          })
+
+                          const renderCode = (source: string, wrapperClass: string) => (
+                            <div
+                              ref={(el) => {
+                                wrap = el
+                                scheduleComments()
+                              }}
+                              class={`relative overflow-hidden ${wrapperClass}`}
+                            >
+                              <Dynamic
+                                component={codeComponent}
+                                file={{
+                                  name: path() ?? "",
+                                  contents: source,
+                                  cacheKey: cacheKey(),
+                                }}
+                                enableLineSelection
+                                selectedLines={selectedLines()}
+                                commentedLines={commentedLines()}
+                                onRendered={() => {
+                                  requestAnimationFrame(restoreScroll)
+                                  requestAnimationFrame(scheduleComments)
+                                }}
+                                onLineSelected={(range: SelectedLineRange | null) => {
+                                  const p = path()
+                                  if (!p) return
+                                  file.setSelectedLines(p, range)
+                                  if (!range) setCommenting(null)
+                                }}
+                                onLineSelectionEnd={(range: SelectedLineRange | null) => {
+                                  if (!range) {
+                                    setCommenting(null)
+                                    return
+                                  }
+
+                                  setOpenedComment(null)
+                                  setCommenting(range)
+                                }}
+                                overflow="scroll"
+                                class="select-text"
+                              />
+                              <For each={fileComments()}>
+                                {(comment) => (
+                                  <LineCommentView
+                                    id={comment.id}
+                                    top={positions()[comment.id]}
+                                    open={openedComment() === comment.id}
+                                    comment={comment.comment}
+                                    selection={commentLabel(comment.selection)}
+                                    onMouseEnter={() => {
+                                      const p = path()
+                                      if (!p) return
+                                      file.setSelectedLines(p, comment.selection)
+                                    }}
+                                    onClick={() => {
+                                      const p = path()
+                                      if (!p) return
+                                      setCommenting(null)
+                                      setOpenedComment((current) => (current === comment.id ? null : comment.id))
+                                      file.setSelectedLines(p, comment.selection)
+                                    }}
+                                  />
+                                )}
+                              </For>
+                              <Show when={commenting()}>
+                                {(range) => (
+                                  <Show when={draftTop() !== undefined}>
+                                    <LineCommentEditor
+                                      top={draftTop()}
+                                      value={draft()}
+                                      selection={commentLabel(range())}
+                                      onInput={(value) => setDraft(value)}
+                                      onCancel={() => setCommenting(null)}
+                                      onSubmit={(value) => {
+                                        const p = path()
+                                        if (!p) return
+                                        addCommentToContext({
+                                          file: p,
+                                          selection: range(),
+                                          comment: value,
+                                          origin: "file",
+                                        })
+                                        setCommenting(null)
+                                      }}
+                                      onPopoverFocusOut={(e: FocusEvent) => {
+                                        const current = e.currentTarget as HTMLDivElement
+                                        const target = e.relatedTarget
+                                        if (target instanceof Node && current.contains(target)) return
+
+                                        setTimeout(() => {
+                                          if (!document.activeElement || !current.contains(document.activeElement)) {
+                                            setCommenting(null)
+                                          }
+                                        }, 0)
+                                      }}
+                                    />
+                                  </Show>
+                                )}
+                              </Show>
+                            </div>
+                          )
+
+                          const getCodeScroll = () => {
+                            const el = scroll
+                            if (!el) return []
+
+                            const host = el.querySelector("diffs-container")
+                            if (!(host instanceof HTMLElement)) return []
+
+                            const root = host.shadowRoot
+                            if (!root) return []
+
+                            return Array.from(root.querySelectorAll("[data-code]")).filter(
+                              (node): node is HTMLElement => node instanceof HTMLElement && node.clientWidth > 0,
+                            )
+                          }
+
+                          const queueScrollUpdate = (next: { x: number; y: number }) => {
+                            pending = next
+                            if (scrollFrame !== undefined) return
+
+                            scrollFrame = requestAnimationFrame(() => {
+                              scrollFrame = undefined
+
+                              const next = pending
+                              pending = undefined
+                              if (!next) return
+
+                              view().setScroll(tab, next)
+                            })
+                          }
+
+                          const handleCodeScroll = (event: Event) => {
+                            const el = scroll
+                            if (!el) return
+
+                            const target = event.currentTarget
+                            if (!(target instanceof HTMLElement)) return
+
+                            queueScrollUpdate({
+                              x: target.scrollLeft,
+                              y: el.scrollTop,
+                            })
+                          }
+
+                          const syncCodeScroll = () => {
+                            const next = getCodeScroll()
+                            if (next.length === codeScroll.length && next.every((el, i) => el === codeScroll[i])) return
+
+                            for (const item of codeScroll) {
+                              item.removeEventListener("scroll", handleCodeScroll)
+                            }
+
+                            codeScroll = next
+
+                            for (const item of codeScroll) {
+                              item.addEventListener("scroll", handleCodeScroll)
+                            }
+                          }
+
+                          const restoreScroll = () => {
+                            const el = scroll
+                            if (!el) return
+
+                            const s = view()?.scroll(tab)
+                            if (!s) return
+
+                            syncCodeScroll()
+
+                            if (codeScroll.length > 0) {
+                              for (const item of codeScroll) {
+                                if (item.scrollLeft !== s.x) item.scrollLeft = s.x
+                              }
+                            }
+
+                            if (el.scrollTop !== s.y) el.scrollTop = s.y
+
+                            if (codeScroll.length > 0) return
+
+                            if (el.scrollLeft !== s.x) el.scrollLeft = s.x
+                          }
+
+                          const handleScroll = (event: Event & { currentTarget: HTMLDivElement }) => {
+                            if (codeScroll.length === 0) syncCodeScroll()
+
+                            queueScrollUpdate({
+                              x: codeScroll[0]?.scrollLeft ?? event.currentTarget.scrollLeft,
+                              y: event.currentTarget.scrollTop,
+                            })
+                          }
+
+                          createEffect(
+                            on(
+                              () => state()?.loaded,
+                              (loaded) => {
+                                if (!loaded) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                              { defer: true },
+                            ),
+                          )
+
+                          createEffect(
+                            on(
+                              () => file.ready(),
+                              (ready) => {
+                                if (!ready) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                              { defer: true },
+                            ),
+                          )
+
+                          createEffect(
+                            on(
+                              () => tabs().active() === tab,
+                              (active) => {
+                                if (!active) return
+                                if (!state()?.loaded) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                            ),
+                          )
+
+                          onCleanup(() => {
+                            for (const item of codeScroll) {
+                              item.removeEventListener("scroll", handleCodeScroll)
+                            }
+
+                            if (scrollFrame === undefined) return
+                            cancelAnimationFrame(scrollFrame)
+                          })
+
+                          return (
+                            <Tabs.Content
+                              value={tab}
+                              class="mt-3 relative"
+                              ref={(el: HTMLDivElement) => {
+                                scroll = el
+                                restoreScroll()
+                              }}
+                              onScroll={handleScroll}
+                            >
+                              <Switch>
+                                <Match when={state()?.loaded && isImage()}>
+                                  <div class="px-6 py-4 pb-40">
+                                    <img
+                                      src={imageDataUrl()}
+                                      alt={path()}
+                                      class="max-w-full"
+                                      onLoad={() => requestAnimationFrame(restoreScroll)}
+                                    />
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded && isSvg()}>
+                                  <div class="flex flex-col gap-4 px-6 py-4">
+                                    {renderCode(svgContent() ?? "", "")}
+                                    <Show when={svgPreviewUrl()}>
+                                      <div class="flex justify-center pb-40">
+                                        <img src={svgPreviewUrl()} alt={path()} class="max-w-full max-h-96" />
+                                      </div>
+                                    </Show>
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded && isBinary()}>
+                                  <div class="h-full px-6 pb-42 flex flex-col items-center justify-center text-center gap-6">
+                                    <Mark class="w-14 opacity-10" />
+                                    <div class="flex flex-col gap-2 max-w-md">
+                                      <div class="text-14-semibold text-text-strong truncate">
+                                        {path()?.split("/").pop()}
+                                      </div>
+                                      <div class="text-14-regular text-text-weak">
+                                        {language.t("session.files.binaryContent")}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded}>{renderCode(contents(), "pb-40")}</Match>
+                                <Match when={state()?.loading}>
+                                  <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
+                                </Match>
+                                <Match when={state()?.error}>
+                                  {(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}
+                                </Match>
+                              </Switch>
+                            </Tabs.Content>
+                          )
+                        }}
+                      </For>
+                    </Tabs>
+                    <DragOverlay>
+                      <Show when={store.activeDraggable}>
+                        {(tab) => {
+                          const path = createMemo(() => file.pathFromTab(tab()))
+                          return (
+                            <div class="relative px-6 h-12 flex items-center bg-background-stronger border-x border-border-weak-base border-b border-b-transparent">
+                              <Show when={path()}>{(p) => <FileVisual active path={p()} />}</Show>
+                            </div>
+                          )
+                        }}
+                      </Show>
+                    </DragOverlay>
+                  </DragDropProvider>
+                }
+              >
+                {reviewPanel()}
+              </Show>
+            </div>
+
+            <Show when={layout.fileTree.opened()}>
+              <div
+                id="file-tree-panel"
+                class="relative shrink-0 h-full"
+                style={{ width: `${layout.fileTree.width()}px` }}
+              >
+                <div class="h-full border-l border-border-weak-base flex flex-col overflow-hidden group/filetree">
+                  <Tabs
+                    variant="pill"
+                    value={fileTreeTab()}
+                    onChange={setFileTreeTabValue}
+                    class="h-full"
+                    data-scope="filetree"
+                  >
+                    <Tabs.List>
+                      <Tabs.Trigger value="changes" class="flex-1" classes={{ button: "w-full" }}>
+                        {reviewCount()}{" "}
+                        {language.t(reviewCount() === 1 ? "session.review.change.one" : "session.review.change.other")}
+                      </Tabs.Trigger>
+                      <Tabs.Trigger value="all" class="flex-1" classes={{ button: "w-full" }}>
+                        {language.t("session.files.all")}
+                      </Tabs.Trigger>
+                    </Tabs.List>
+                    <Tabs.Content value="changes" class="bg-background-base px-3 py-0 overflow-y-auto custom-scroller">
+                      <Switch>
+                        <Match when={hasReview()}>
+                          <Show
+                            when={diffsReady()}
+                            fallback={
+                              <div class="px-2 py-2 text-12-regular text-text-weak">
+                                {language.t("common.loading")}
+                                {language.t("common.loading.ellipsis")}
+                              </div>
+                            }
+                          >
+                            <FileTree
+                              path=""
+                              allowed={diffFiles()}
+                              kinds={kinds()}
+                              draggable={false}
+                              active={tree.activeDiff}
+                              onFileClick={(node) => focusReviewDiff(node.path)}
+                            />
+                          </Show>
+                        </Match>
+                        <Match when={true}>
+                          <div class="mt-8 text-center text-12-regular text-text-weak">
+                            {language.t("session.review.noChanges")}
+                          </div>
+                        </Match>
+                      </Switch>
+                    </Tabs.Content>
+                    <Tabs.Content value="all" class="bg-background-base px-3 py-0 overflow-y-auto custom-scroller">
+                      <FileTree
+                        path=""
+                        modified={diffFiles()}
+                        kinds={kinds()}
+                        onFileClick={(node) => openTab(file.tab(node.path))}
+                      />
+                    </Tabs.Content>
+                  </Tabs>
+                </div>
+                <ResizeHandle
+                  direction="horizontal"
+                  edge="start"
+                  size={layout.fileTree.width()}
+                  min={200}
+                  max={480}
+                  collapseThreshold={160}
+                  onResize={layout.fileTree.resize}
+                  onCollapse={layout.fileTree.close}
+                />
+              </div>
+            </Show>
+          </aside>
+        </Show>
       </div>
 
       <TerminalPanel />
