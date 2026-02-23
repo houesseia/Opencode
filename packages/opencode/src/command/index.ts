@@ -28,6 +28,8 @@ export namespace Command {
       agent: z.string().optional(),
       model: z.string().optional(),
       source: z.enum(["command", "mcp", "skill"]).optional(),
+      skill_scope: z.enum(["system", "user", "project"]).optional(),
+      skill_duplicate: z.boolean().optional(),
       // workaround for zod not supporting async functions natively so we use getters
       // https://zod.dev/v4/changelog?id=zfunction
       template: z.promise(z.string()).or(z.string()),
@@ -123,25 +125,31 @@ export namespace Command {
     }
 
     // Add skills as invokable commands
+    const seen: Record<string, number> = {}
     for (const skill of await Skill.all()) {
-      // Skip if a command with this name already exists
-      if (result[skill.name]) continue
-      result[skill.name] = {
+      const next: Info = {
         name: skill.name,
         description: skill.description,
         source: "skill",
+        skill_scope: skill.scope,
+        skill_duplicate: skill.duplicate,
         get template() {
           return skill.content
         },
         hints: [],
       }
+      const existing = result[skill.name]
+      if (existing && existing.source !== "skill") continue
+      const count = (seen[skill.name] ?? 0) + 1
+      seen[skill.name] = count
+      result["skill:" + skill.name + ":" + count] = next
     }
 
     return result
   })
 
   export async function get(name: string) {
-    return state().then((x) => x[name])
+    return state().then((x) => x[name] ?? Object.values(x).find((item) => item.name === name))
   }
 
   export async function list() {
