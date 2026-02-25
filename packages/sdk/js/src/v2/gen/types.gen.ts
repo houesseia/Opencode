@@ -1371,6 +1371,10 @@ export type KeybindsConfig = {
    * Toggle thinking blocks visibility
    */
   display_thinking?: string
+  /**
+   * Toggle focus mode
+   */
+  focus_mode?: string
 }
 
 /**
