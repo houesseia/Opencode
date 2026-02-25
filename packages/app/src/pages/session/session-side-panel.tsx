@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { useParams } from "@solidjs/router"
 import { Tabs } from "@opencode-ai/ui/tabs"
+import { Breadcrumb } from "@opencode-ai/ui/breadcrumb"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
@@ -308,8 +309,34 @@ export function SessionSidePanel(props: {
                       </Tabs.Content>
                     </Show>
 
-                    <Show when={activeFileTab()} keyed>
-                      {(tab) => <FileTabContent tab={tab} />}
+                    <Show when={props.activeFileTab()} keyed>
+                      {(tab) => {
+                        const path = createMemo(() => props.file.pathFromTab(tab))
+                        const pathParts = createMemo(() => {
+                          const p = path()
+                          if (!p) return []
+                          return p.split("/").filter(Boolean)
+                        })
+                        return (
+                          <>
+                            <Show when={pathParts().length > 0}>
+                              <Breadcrumb items={pathParts()} />
+                            </Show>
+                            <FileTabContent
+                              tab={tab}
+                              activeTab={props.activeTab}
+                              tabs={props.tabs}
+                              view={props.vm.view}
+                              handoffFiles={props.handoffFiles}
+                              file={props.file}
+                              comments={props.comments}
+                              language={props.language}
+                              codeComponent={props.codeComponent}
+                              addCommentToContext={props.addCommentToContext}
+                            />
+                          </>
+                        )
+                      }}
                     </Show>
                   </Tabs>
                   <DragOverlay>
