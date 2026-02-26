@@ -1059,6 +1059,21 @@ export default function Layout(props: ParentProps) {
       })
     }
 
+    const projects = layout.projects.list()
+    for (let i = 0; i < 9; i++) {
+      const project = projects[i]
+      commands.push({
+        id: `project.switch.${i}`,
+        title: language.t("command.project.switch", { number: i + 1 }),
+        category: language.t("command.category.project"),
+        keybind: `mod+${i + 1}`,
+        disabled: !project,
+        onSelect: () => {
+          if (project) navigateToProject(project.worktree)
+        },
+      })
+    }
+
     return commands
   })
 
@@ -1960,8 +1975,8 @@ export default function Layout(props: ParentProps) {
               opened={() => layout.sidebar.opened()}
               aimMove={aim.move}
               projects={() => layout.projects.list()}
-              renderProject={(project) => (
-                <SortableProject ctx={projectSidebarCtx} project={project} sortNow={sortNow} />
+              renderProject={(project, index) => (
+                <SortableProject ctx={projectSidebarCtx} project={project} sortNow={sortNow} index={index} />
               )}
               handleDragStart={handleDragStart}
               handleDragEnd={handleDragEnd}
@@ -2025,8 +2040,8 @@ export default function Layout(props: ParentProps) {
               opened={() => layout.sidebar.opened()}
               aimMove={aim.move}
               projects={() => layout.projects.list()}
-              renderProject={(project) => (
-                <SortableProject ctx={projectSidebarCtx} project={project} sortNow={sortNow} mobile />
+              renderProject={(project, index) => (
+                <SortableProject ctx={projectSidebarCtx} project={project} sortNow={sortNow} mobile index={index} />
               )}
               handleDragStart={handleDragStart}
               handleDragEnd={handleDragEnd}
