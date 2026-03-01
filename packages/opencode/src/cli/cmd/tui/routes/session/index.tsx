@@ -80,6 +80,7 @@ import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { formatTranscript } from "../../util/transcript"
 import { UI } from "@/cli/ui.ts"
 import { useTuiConfig } from "../../context/tui-config"
+import { DialogSessionTree } from "./dialog-session-tree"
 
 addDefaultParsers(parsers.parsers)
 
@@ -127,14 +128,47 @@ export function Session() {
       .filter((x) => x.parentID === parentID || x.id === parentID)
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
+  // Siblings: sessions with the same direct parent (for left/right cycling)
+  const siblings = createMemo(() => {
+    const currentParentID = session()?.parentID
+    if (!currentParentID) {
+      // Root session: no siblings to cycle
+      return [session()!].filter(Boolean)
+    }
+    return sync.data.session
+      .filter((x) => x.parentID === currentParentID)
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  })
+  // Direct children: sessions whose parent is this session (for down navigation)
+  const directChildren = createMemo(() => {
+    const currentID = session()?.id
+    if (!currentID) return []
+    return sync.data.session
+      .filter((x) => x.parentID === currentID)
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  })
   const messages = createMemo(() => sync.data.message[route.sessionID] ?? [])
+  // Collect all descendant session IDs (full tree) for permission/question aggregation
+  const descendants = createMemo(() => {
+    const rootID = session()?.id
+    if (!rootID || session()?.parentID) return []
+    const ids: string[] = [rootID]
+    const queue = [rootID]
+    while (queue.length > 0) {
+      const parentID = queue.pop()!
+      for (const s of sync.data.session) {
+        if (s.parentID !== parentID) continue
+        ids.push(s.id)
+        queue.push(s.id)
+      }
+    }
+    return ids
+  })
   const permissions = createMemo(() => {
-    if (session()?.parentID) return []
-    return children().flatMap((x) => sync.data.permission[x.id] ?? [])
+    return descendants().flatMap((id) => sync.data.permission[id] ?? [])
   })
   const questions = createMemo(() => {
-    if (session()?.parentID) return []
-    return children().flatMap((x) => sync.data.question[x.id] ?? [])
+    return descendants().flatMap((id) => sync.data.question[id] ?? [])
   })
 
   const pending = createMemo(() => {
@@ -315,29 +349,40 @@ export function Session() {
 
   const local = useLocal()
 
-  function moveFirstChild() {
-    if (children().length === 1) return
-    const next = children().find((x) => !!x.parentID)
-    if (next) {
+  function moveChild(direction: number) {
+    // Use siblings for cycling (sessions with same parentID)
+    const sibs = siblings()
+    if (sibs.length <= 1) return
+    let next = sibs.findIndex((x) => x.id === session()?.id) + direction
+    if (next >= sibs.length) next = 0
+    if (next < 0) next = sibs.length - 1
+    if (sibs[next]) {
       navigate({
         type: "session",
-        sessionID: next.id,
+        sessionID: sibs[next].id,
       })
     }
   }
 
-  function moveChild(direction: number) {
-    if (children().length === 1) return
+  function moveToFirstChild() {
+    const children = directChildren()
+    if (children.length === 0) return
+    navigate({
+      type: "session",
+      sessionID: children[0].id,
+    })
+  }
 
-    const sessions = children().filter((x) => !!x.parentID)
-    let next = sessions.findIndex((x) => x.id === session()?.id) + direction
-
-    if (next >= sessions.length) next = 0
-    if (next < 0) next = sessions.length - 1
-    if (sessions[next]) {
+  function moveToRoot() {
+    // Traverse up to find root session (no parentID)
+    let current = session()
+    while (current?.parentID) {
+      current = sync.session.get(current.parentID)
+    }
+    if (current && current.id !== session()?.id) {
       navigate({
         type: "session",
-        sessionID: sessions[next].id,
+        sessionID: current.id,
       })
     }
   }
@@ -908,13 +953,13 @@ export function Session() {
       },
     },
     {
-      title: "Go to child session",
-      value: "session.child.first",
-      keybind: "session_child_first",
+      title: "Go to first child session",
+      value: "session.child.down",
+      keybind: "session_child_down",
       category: "Session",
       hidden: true,
       onSelect: (dialog) => {
-        moveFirstChild()
+        moveToFirstChild()
         dialog.clear()
       },
     },
@@ -956,6 +1001,26 @@ export function Session() {
         moveChild(-1)
         dialog.clear()
       }),
+    },
+    {
+      title: "Go to root session",
+      value: "session.root",
+      keybind: "session_root",
+      category: "Session",
+      hidden: true,
+      onSelect: (dialog) => {
+        moveToRoot()
+        dialog.clear()
+      },
+    },
+    {
+      title: "Session tree",
+      value: "session.tree",
+      keybind: "session_child_list",
+      category: "Session",
+      onSelect: (dialog) => {
+        dialog.replace(() => <DialogSessionTree />)
+      },
     },
   ])
 
@@ -1937,7 +2002,7 @@ function Task(props: ToolProps<typeof TaskTool>) {
 
   return (
     <Switch>
-      <Match when={props.input.description || props.input.subagent_type}>
+      <Match when={props.metadata.sessionId}>
         <BlockTool
           title={"# " + Locale.titlecase(props.input.subagent_type ?? "unknown") + " Task"}
           onClick={
@@ -1963,12 +2028,10 @@ function Task(props: ToolProps<typeof TaskTool>) {
               }}
             </Show>
           </box>
-          <Show when={props.metadata.sessionId}>
-            <text fg={theme.text}>
-              {keybind.print("session_child_first")}
-              <span style={{ fg: theme.textMuted }}> view subagents</span>
-            </text>
-          </Show>
+          <text fg={theme.text}>
+            {keybind.print("session_child_down")}
+            <span style={{ fg: theme.textMuted }}> view subagents</span>
+          </text>
         </BlockTool>
       </Match>
       <Match when={true}>
