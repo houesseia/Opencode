@@ -82,6 +82,10 @@ export const dict: Record<string, string> = {
 
   "ui.messageNav.newMessage": "New message",
 
+  "ui.sessionInfo.messages": "Messages",
+  "ui.sessionInfo.filesChanged": "Files Changed",
+  "ui.sessionInfo.noFilesChanged": "No files changed",
+
   "ui.textField.copyToClipboard": "Copy to clipboard",
   "ui.textField.copyLink": "Copy link",
   "ui.textField.copied": "Copied",
