@@ -21,16 +21,161 @@ import { usePrompt } from "@/context/prompt"
 import { useComments } from "@/context/comments"
 import { SessionHeader, NewSessionView } from "@/components/session"
 import { same } from "@/utils/same"
-import { createOpenReviewFile } from "@/pages/session/helpers"
-import { createScrollSpy } from "@/pages/session/scroll-spy"
-import { SessionReviewTab, type DiffStyle, type SessionReviewTabProps } from "@/pages/session/review-tab"
-import { TerminalPanel } from "@/pages/session/terminal-panel"
-import { MessageTimeline } from "@/pages/session/message-timeline"
-import { useSessionCommands } from "@/pages/session/use-session-commands"
-import { SessionComposerRegion, createSessionComposerState } from "@/pages/session/composer"
-import { SessionMobileTabs } from "@/pages/session/session-mobile-tabs"
-import { SessionSidePanel } from "@/pages/session/session-side-panel"
-import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
+import { scrollTabIntoView } from "@/utils/dom"
+
+type DiffStyle = "unified" | "split"
+
+const handoff = {
+  prompt: "",
+  terminals: [] as string[],
+  files: {} as Record<string, SelectedLineRange | null>,
+}
+
+interface SessionReviewTabProps {
+  diffs: () => FileDiff[]
+  view: () => ReturnType<ReturnType<typeof useLayout>["view"]>
+  diffStyle: DiffStyle
+  onDiffStyleChange?: (style: DiffStyle) => void
+  onViewFile?: (file: string) => void
+  onLineComment?: (comment: { file: string; selection: SelectedLineRange; comment: string; preview?: string }) => void
+  comments?: LineComment[]
+  focusedComment?: { file: string; id: string } | null
+  onFocusedCommentChange?: (focus: { file: string; id: string } | null) => void
+  focusedFile?: string
+  onScrollRef?: (el: HTMLDivElement) => void
+  classes?: {
+    root?: string
+    header?: string
+    container?: string
+  }
+}
+
+function StickyAddButton(props: { children: JSX.Element }) {
+  const [stuck, setStuck] = createSignal(false)
+  let button: HTMLDivElement | undefined
+
+  createEffect(() => {
+    const node = button
+    if (!node) return
+
+    const scroll = node.parentElement
+    if (!scroll) return
+
+    const handler = () => {
+      const rect = node.getBoundingClientRect()
+      const scrollRect = scroll.getBoundingClientRect()
+      setStuck(rect.right >= scrollRect.right && scroll.scrollWidth > scroll.clientWidth)
+    }
+
+    scroll.addEventListener("scroll", handler, { passive: true })
+    const observer = new ResizeObserver(handler)
+    observer.observe(scroll)
+    handler()
+    onCleanup(() => {
+      scroll.removeEventListener("scroll", handler)
+      observer.disconnect()
+    })
+  })
+
+  return (
+    <div
+      ref={button}
+      data-slot="sticky-add-button"
+      class="bg-background-base h-full shrink-0 sticky right-0 z-10 flex items-center justify-center border-b border-border-weak-base px-3"
+      classList={{ "border-l": stuck() }}
+    >
+      {props.children}
+    </div>
+  )
+}
+
+function SessionReviewTab(props: SessionReviewTabProps) {
+  let scroll: HTMLDivElement | undefined
+  let frame: number | undefined
+  let pending: { x: number; y: number } | undefined
+
+  const sdk = useSDK()
+
+  const readFile = async (path: string) => {
+    return sdk.client.file
+      .read({ path })
+      .then((x) => x.data)
+      .catch(() => undefined)
+  }
+
+  const restoreScroll = () => {
+    const el = scroll
+    if (!el) return
+
+    const s = props.view().scroll("review")
+    if (!s) return
+
+    if (el.scrollTop !== s.y) el.scrollTop = s.y
+    if (el.scrollLeft !== s.x) el.scrollLeft = s.x
+  }
+
+  const handleScroll = (event: Event & { currentTarget: HTMLDivElement }) => {
+    pending = {
+      x: event.currentTarget.scrollLeft,
+      y: event.currentTarget.scrollTop,
+    }
+    if (frame !== undefined) return
+
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+
+      const next = pending
+      pending = undefined
+      if (!next) return
+
+      props.view().setScroll("review", next)
+    })
+  }
+
+  createEffect(
+    on(
+      () => props.diffs().length,
+      () => {
+        requestAnimationFrame(restoreScroll)
+      },
+      { defer: true },
+    ),
+  )
+
+  onCleanup(() => {
+    if (frame === undefined) return
+    cancelAnimationFrame(frame)
+  })
+
+  return (
+    <SessionReview
+      scrollRef={(el) => {
+        scroll = el
+        props.onScrollRef?.(el)
+        restoreScroll()
+      }}
+      onScroll={handleScroll}
+      onDiffRendered={() => requestAnimationFrame(restoreScroll)}
+      open={props.view().review.open()}
+      onOpenChange={props.view().review.setOpen}
+      classes={{
+        root: props.classes?.root ?? "pb-40",
+        header: props.classes?.header ?? "px-6",
+        container: props.classes?.container ?? "px-6",
+      }}
+      diffs={props.diffs()}
+      diffStyle={props.diffStyle}
+      onDiffStyleChange={props.onDiffStyleChange}
+      onViewFile={props.onViewFile}
+      focusedFile={props.focusedFile}
+      readFile={readFile}
+      onLineComment={props.onLineComment}
+      comments={props.comments}
+      focusedComment={props.focusedComment}
+      onFocusedCommentChange={props.onFocusedCommentChange}
+    />
+  )
+}
 
 const emptyUserMessages: UserMessage[] = []
 
@@ -1271,7 +1416,761 @@ export default function Page() {
           </Show>
         </div>
 
-        <SessionSidePanel reviewPanel={reviewPanel} activeDiff={tree.activeDiff} focusReviewDiff={focusReviewDiff} />
+        {/* Desktop side panel - hidden on mobile */}
+        <Show when={isDesktop() && layout.fileTree.opened()}>
+          <aside
+            id="review-panel"
+            aria-label={language.t("session.panel.reviewAndFiles")}
+            class="relative flex-1 min-w-0 h-full border-l border-border-weak-base flex"
+          >
+            <div class="flex-1 min-w-0 h-full">
+              <Show
+                when={fileTreeTab() === "changes"}
+                fallback={
+                  <DragDropProvider
+                    onDragStart={handleDragStart}
+                    onDragEnd={handleDragEnd}
+                    onDragOver={handleDragOver}
+                    collisionDetector={closestCenter}
+                  >
+                    <DragDropSensors />
+                    <ConstrainDragYAxis />
+                    <Tabs value={activeTab()} onChange={openTab}>
+                      <div class="sticky top-0 shrink-0 flex">
+                        <Tabs.List
+                          ref={(el: HTMLDivElement) => {
+                            let scrollTimeout: number | undefined
+                            let prevScrollWidth = el.scrollWidth
+                            let prevContextOpen = contextOpen()
+
+                            const handler = () => {
+                              if (scrollTimeout !== undefined) clearTimeout(scrollTimeout)
+                              scrollTimeout = window.setTimeout(() => {
+                                const scrollWidth = el.scrollWidth
+                                const clientWidth = el.clientWidth
+                                const currentContextOpen = contextOpen()
+
+                                // Only scroll when a tab is added (width increased), not on removal
+                                if (scrollWidth > prevScrollWidth) {
+                                  if (!prevContextOpen && currentContextOpen) {
+                                    // Context tab was opened, scroll to first
+                                    el.scrollTo({
+                                      left: 0,
+                                      behavior: "smooth",
+                                    })
+                                  } else if (scrollWidth > clientWidth) {
+                                    // File tab was added, scroll to rightmost
+                                    el.scrollTo({
+                                      left: scrollWidth - clientWidth,
+                                      behavior: "smooth",
+                                    })
+                                  }
+                                }
+                                // When width decreases (tab removed), don't scroll - let browser handle it naturally
+
+                                prevScrollWidth = scrollWidth
+                                prevContextOpen = currentContextOpen
+                              }, 0)
+                            }
+
+                            const wheelHandler = (e: WheelEvent) => {
+                              // Enable horizontal scrolling with mouse wheel
+                              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                                el.scrollLeft += e.deltaY > 0 ? 50 : -50
+                                e.preventDefault()
+                              }
+                            }
+
+                            el.addEventListener("wheel", wheelHandler, { passive: false })
+
+                            const observer = new MutationObserver(handler)
+                            observer.observe(el, { childList: true })
+
+                            onCleanup(() => {
+                              el.removeEventListener("wheel", wheelHandler)
+                              observer.disconnect()
+                              if (scrollTimeout !== undefined) clearTimeout(scrollTimeout)
+                            })
+                          }}
+                        >
+                          <Show when={contextOpen()}>
+                            <Tabs.Trigger
+                              value="context"
+                              closeButton={
+                                <Tooltip value={language.t("common.closeTab")} placement="bottom">
+                                  <IconButton
+                                    icon="close-small"
+                                    variant="ghost"
+                                    class="h-5 w-5"
+                                    onClick={() => tabs().close("context")}
+                                    aria-label={language.t("common.closeTab")}
+                                  />
+                                </Tooltip>
+                              }
+                              hideCloseButton
+                              onMiddleClick={() => tabs().close("context")}
+                              onClick={(e: MouseEvent) => scrollTabIntoView(e.currentTarget as HTMLElement)}
+                            >
+                              <div class="flex items-center gap-2">
+                                <SessionContextUsage variant="indicator" />
+                                <div>{language.t("session.tab.context")}</div>
+                              </div>
+                            </Tabs.Trigger>
+                          </Show>
+                          <SortableProvider ids={openedTabs()}>
+                            <For each={openedTabs()}>
+                              {(tab) => <SortableTab tab={tab} onTabClose={tabs().close} />}
+                            </For>
+                          </SortableProvider>
+                          <StickyAddButton>
+                            <TooltipKeybind
+                              title={language.t("command.file.open")}
+                              keybind={command.keybind("file.open")}
+                              class="flex items-center"
+                            >
+                              <IconButton
+                                icon="plus-small"
+                                variant="ghost"
+                                iconSize="large"
+                                onClick={() =>
+                                  dialog.show(() => <DialogSelectFile mode="files" onOpenFile={() => showAllFiles()} />)
+                                }
+                                aria-label={language.t("command.file.open")}
+                              />
+                            </TooltipKeybind>
+                          </StickyAddButton>
+                        </Tabs.List>
+                      </div>
+
+                      <Tabs.Content value="empty" class="flex flex-col h-full overflow-hidden contain-strict">
+                        <Show when={activeTab() === "empty"}>
+                          <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                            <div class="h-full px-6 pb-42 flex flex-col items-center justify-center text-center gap-6">
+                              <Mark class="w-14 opacity-10" />
+                              <div class="text-14-regular text-text-weak max-w-56">
+                                {language.t("session.files.selectToOpen")}
+                              </div>
+                            </div>
+                          </div>
+                        </Show>
+                      </Tabs.Content>
+
+                      <Show when={contextOpen()}>
+                        <Tabs.Content value="context" class="flex flex-col h-full overflow-hidden contain-strict">
+                          <Show when={activeTab() === "context"}>
+                            <div class="relative pt-2 flex-1 min-h-0 overflow-hidden">
+                              <SessionContextTab
+                                messages={messages}
+                                visibleUserMessages={visibleUserMessages}
+                                view={view}
+                                info={info}
+                              />
+                            </div>
+                          </Show>
+                        </Tabs.Content>
+                      </Show>
+
+                      <For each={openedTabs()}>
+                        {(tab) => {
+                          let scroll: HTMLDivElement | undefined
+                          let scrollFrame: number | undefined
+                          let pending: { x: number; y: number } | undefined
+                          let codeScroll: HTMLElement[] = []
+
+                          const path = createMemo(() => file.pathFromTab(tab))
+                          const state = createMemo(() => {
+                            const p = path()
+                            if (!p) return
+                            return file.get(p)
+                          })
+                          const contents = createMemo(() => state()?.content?.content ?? "")
+                          const cacheKey = createMemo(() => checksum(contents()))
+                          const isImage = createMemo(() => {
+                            const c = state()?.content
+                            return (
+                              c?.encoding === "base64" &&
+                              c?.mimeType?.startsWith("image/") &&
+                              c?.mimeType !== "image/svg+xml"
+                            )
+                          })
+                          const isSvg = createMemo(() => {
+                            const c = state()?.content
+                            return c?.mimeType === "image/svg+xml"
+                          })
+                          const isBinary = createMemo(() => state()?.content?.type === "binary")
+                          const svgContent = createMemo(() => {
+                            if (!isSvg()) return
+                            const c = state()?.content
+                            if (!c) return
+                            if (c.encoding !== "base64") return c.content
+                            return decode64(c.content)
+                          })
+
+                          const svgDecodeFailed = createMemo(() => {
+                            if (!isSvg()) return false
+                            const c = state()?.content
+                            if (!c) return false
+                            if (c.encoding !== "base64") return false
+                            return svgContent() === undefined
+                          })
+
+                          const svgToast = { shown: false }
+                          createEffect(() => {
+                            if (!svgDecodeFailed()) return
+                            if (svgToast.shown) return
+                            svgToast.shown = true
+                            showToast({
+                              variant: "error",
+                              title: language.t("toast.file.loadFailed.title"),
+                              description: "Invalid base64 content.",
+                            })
+                          })
+                          const svgPreviewUrl = createMemo(() => {
+                            if (!isSvg()) return
+                            const c = state()?.content
+                            if (!c) return
+                            if (c.encoding === "base64") return `data:image/svg+xml;base64,${c.content}`
+                            return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(c.content)}`
+                          })
+                          const imageDataUrl = createMemo(() => {
+                            if (!isImage()) return
+                            const c = state()?.content
+                            return `data:${c?.mimeType};base64,${c?.content}`
+                          })
+                          const selectedLines = createMemo(() => {
+                            const p = path()
+                            if (!p) return null
+                            if (file.ready()) return file.selectedLines(p) ?? null
+                            return handoff.files[p] ?? null
+                          })
+
+                          let wrap: HTMLDivElement | undefined
+
+                          const fileComments = createMemo(() => {
+                            const p = path()
+                            if (!p) return []
+                            return comments.list(p)
+                          })
+
+                          const commentedLines = createMemo(() => fileComments().map((comment) => comment.selection))
+
+                          const [note, setNote] = createStore({
+                            openedComment: null as string | null,
+                            commenting: null as SelectedLineRange | null,
+                            draft: "",
+                            positions: {} as Record<string, number>,
+                            draftTop: undefined as number | undefined,
+                          })
+
+                          const openedComment = () => note.openedComment
+                          const setOpenedComment = (
+                            value:
+                              | typeof note.openedComment
+                              | ((value: typeof note.openedComment) => typeof note.openedComment),
+                          ) => setNote("openedComment", value)
+
+                          const commenting = () => note.commenting
+                          const setCommenting = (
+                            value: typeof note.commenting | ((value: typeof note.commenting) => typeof note.commenting),
+                          ) => setNote("commenting", value)
+
+                          const draft = () => note.draft
+                          const setDraft = (
+                            value: typeof note.draft | ((value: typeof note.draft) => typeof note.draft),
+                          ) => setNote("draft", value)
+
+                          const positions = () => note.positions
+                          const setPositions = (
+                            value: typeof note.positions | ((value: typeof note.positions) => typeof note.positions),
+                          ) => setNote("positions", value)
+
+                          const draftTop = () => note.draftTop
+                          const setDraftTop = (
+                            value: typeof note.draftTop | ((value: typeof note.draftTop) => typeof note.draftTop),
+                          ) => setNote("draftTop", value)
+
+                          const commentLabel = (range: SelectedLineRange) => {
+                            const start = Math.min(range.start, range.end)
+                            const end = Math.max(range.start, range.end)
+                            if (start === end) return `line ${start}`
+                            return `lines ${start}-${end}`
+                          }
+
+                          const getRoot = () => {
+                            const el = wrap
+                            if (!el) return
+
+                            const host = el.querySelector("diffs-container")
+                            if (!(host instanceof HTMLElement)) return
+
+                            const root = host.shadowRoot
+                            if (!root) return
+
+                            return root
+                          }
+
+                          const findMarker = (root: ShadowRoot, range: SelectedLineRange) => {
+                            const line = Math.max(range.start, range.end)
+                            const node = root.querySelector(`[data-line="${line}"]`)
+                            if (!(node instanceof HTMLElement)) return
+                            return node
+                          }
+
+                          const markerTop = (wrapper: HTMLElement, marker: HTMLElement) => {
+                            const wrapperRect = wrapper.getBoundingClientRect()
+                            const rect = marker.getBoundingClientRect()
+                            return rect.top - wrapperRect.top + Math.max(0, (rect.height - 20) / 2)
+                          }
+
+                          const updateComments = () => {
+                            const el = wrap
+                            const root = getRoot()
+                            if (!el || !root) {
+                              setPositions({})
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            const next: Record<string, number> = {}
+                            for (const comment of fileComments()) {
+                              const marker = findMarker(root, comment.selection)
+                              if (!marker) continue
+                              next[comment.id] = markerTop(el, marker)
+                            }
+
+                            setPositions(next)
+
+                            const range = commenting()
+                            if (!range) {
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            const marker = findMarker(root, range)
+                            if (!marker) {
+                              setDraftTop(undefined)
+                              return
+                            }
+
+                            setDraftTop(markerTop(el, marker))
+                          }
+
+                          const scheduleComments = () => {
+                            requestAnimationFrame(updateComments)
+                          }
+
+                          createEffect(() => {
+                            fileComments()
+                            scheduleComments()
+                          })
+
+                          createEffect(() => {
+                            const range = commenting()
+                            scheduleComments()
+                            if (!range) return
+                            setDraft("")
+                          })
+
+                          createEffect(() => {
+                            const focus = comments.focus()
+                            const p = path()
+                            if (!focus || !p) return
+                            if (focus.file !== p) return
+                            if (activeTab() !== tab) return
+
+                            const target = fileComments().find((comment) => comment.id === focus.id)
+                            if (!target) return
+
+                            setOpenedComment(target.id)
+                            setCommenting(null)
+                            file.setSelectedLines(p, target.selection)
+                            requestAnimationFrame(() => comments.clearFocus())
+                          })
+
+                          const renderCode = (source: string, wrapperClass: string) => (
+                            <div
+                              ref={(el) => {
+                                wrap = el
+                                scheduleComments()
+                              }}
+                              class={`relative overflow-hidden ${wrapperClass}`}
+                            >
+                              <Dynamic
+                                component={codeComponent}
+                                file={{
+                                  name: path() ?? "",
+                                  contents: source,
+                                  cacheKey: cacheKey(),
+                                }}
+                                enableLineSelection
+                                selectedLines={selectedLines()}
+                                commentedLines={commentedLines()}
+                                onRendered={() => {
+                                  requestAnimationFrame(restoreScroll)
+                                  requestAnimationFrame(scheduleComments)
+                                }}
+                                onLineSelected={(range: SelectedLineRange | null) => {
+                                  const p = path()
+                                  if (!p) return
+                                  file.setSelectedLines(p, range)
+                                  if (!range) setCommenting(null)
+                                }}
+                                onLineSelectionEnd={(range: SelectedLineRange | null) => {
+                                  if (!range) {
+                                    setCommenting(null)
+                                    return
+                                  }
+
+                                  setOpenedComment(null)
+                                  setCommenting(range)
+                                }}
+                                overflow="scroll"
+                                class="select-text"
+                              />
+                              <For each={fileComments()}>
+                                {(comment) => (
+                                  <LineCommentView
+                                    id={comment.id}
+                                    top={positions()[comment.id]}
+                                    open={openedComment() === comment.id}
+                                    comment={comment.comment}
+                                    selection={commentLabel(comment.selection)}
+                                    onMouseEnter={() => {
+                                      const p = path()
+                                      if (!p) return
+                                      file.setSelectedLines(p, comment.selection)
+                                    }}
+                                    onClick={() => {
+                                      const p = path()
+                                      if (!p) return
+                                      setCommenting(null)
+                                      setOpenedComment((current) => (current === comment.id ? null : comment.id))
+                                      file.setSelectedLines(p, comment.selection)
+                                    }}
+                                  />
+                                )}
+                              </For>
+                              <Show when={commenting()}>
+                                {(range) => (
+                                  <Show when={draftTop() !== undefined}>
+                                    <LineCommentEditor
+                                      top={draftTop()}
+                                      value={draft()}
+                                      selection={commentLabel(range())}
+                                      onInput={(value) => setDraft(value)}
+                                      onCancel={() => setCommenting(null)}
+                                      onSubmit={(value) => {
+                                        const p = path()
+                                        if (!p) return
+                                        addCommentToContext({
+                                          file: p,
+                                          selection: range(),
+                                          comment: value,
+                                          origin: "file",
+                                        })
+                                        setCommenting(null)
+                                      }}
+                                      onPopoverFocusOut={(e: FocusEvent) => {
+                                        const current = e.currentTarget as HTMLDivElement
+                                        const target = e.relatedTarget
+                                        if (target instanceof Node && current.contains(target)) return
+
+                                        setTimeout(() => {
+                                          if (!document.activeElement || !current.contains(document.activeElement)) {
+                                            setCommenting(null)
+                                          }
+                                        }, 0)
+                                      }}
+                                    />
+                                  </Show>
+                                )}
+                              </Show>
+                            </div>
+                          )
+
+                          const getCodeScroll = () => {
+                            const el = scroll
+                            if (!el) return []
+
+                            const host = el.querySelector("diffs-container")
+                            if (!(host instanceof HTMLElement)) return []
+
+                            const root = host.shadowRoot
+                            if (!root) return []
+
+                            return Array.from(root.querySelectorAll("[data-code]")).filter(
+                              (node): node is HTMLElement => node instanceof HTMLElement && node.clientWidth > 0,
+                            )
+                          }
+
+                          const queueScrollUpdate = (next: { x: number; y: number }) => {
+                            pending = next
+                            if (scrollFrame !== undefined) return
+
+                            scrollFrame = requestAnimationFrame(() => {
+                              scrollFrame = undefined
+
+                              const next = pending
+                              pending = undefined
+                              if (!next) return
+
+                              view().setScroll(tab, next)
+                            })
+                          }
+
+                          const handleCodeScroll = (event: Event) => {
+                            const el = scroll
+                            if (!el) return
+
+                            const target = event.currentTarget
+                            if (!(target instanceof HTMLElement)) return
+
+                            queueScrollUpdate({
+                              x: target.scrollLeft,
+                              y: el.scrollTop,
+                            })
+                          }
+
+                          const syncCodeScroll = () => {
+                            const next = getCodeScroll()
+                            if (next.length === codeScroll.length && next.every((el, i) => el === codeScroll[i])) return
+
+                            for (const item of codeScroll) {
+                              item.removeEventListener("scroll", handleCodeScroll)
+                            }
+
+                            codeScroll = next
+
+                            for (const item of codeScroll) {
+                              item.addEventListener("scroll", handleCodeScroll)
+                            }
+                          }
+
+                          const restoreScroll = () => {
+                            const el = scroll
+                            if (!el) return
+
+                            const s = view()?.scroll(tab)
+                            if (!s) return
+
+                            syncCodeScroll()
+
+                            if (codeScroll.length > 0) {
+                              for (const item of codeScroll) {
+                                if (item.scrollLeft !== s.x) item.scrollLeft = s.x
+                              }
+                            }
+
+                            if (el.scrollTop !== s.y) el.scrollTop = s.y
+
+                            if (codeScroll.length > 0) return
+
+                            if (el.scrollLeft !== s.x) el.scrollLeft = s.x
+                          }
+
+                          const handleScroll = (event: Event & { currentTarget: HTMLDivElement }) => {
+                            if (codeScroll.length === 0) syncCodeScroll()
+
+                            queueScrollUpdate({
+                              x: codeScroll[0]?.scrollLeft ?? event.currentTarget.scrollLeft,
+                              y: event.currentTarget.scrollTop,
+                            })
+                          }
+
+                          createEffect(
+                            on(
+                              () => state()?.loaded,
+                              (loaded) => {
+                                if (!loaded) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                              { defer: true },
+                            ),
+                          )
+
+                          createEffect(
+                            on(
+                              () => file.ready(),
+                              (ready) => {
+                                if (!ready) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                              { defer: true },
+                            ),
+                          )
+
+                          createEffect(
+                            on(
+                              () => tabs().active() === tab,
+                              (active) => {
+                                if (!active) return
+                                if (!state()?.loaded) return
+                                requestAnimationFrame(restoreScroll)
+                              },
+                            ),
+                          )
+
+                          onCleanup(() => {
+                            for (const item of codeScroll) {
+                              item.removeEventListener("scroll", handleCodeScroll)
+                            }
+
+                            if (scrollFrame === undefined) return
+                            cancelAnimationFrame(scrollFrame)
+                          })
+
+                          return (
+                            <Tabs.Content
+                              value={tab}
+                              class="mt-3 relative"
+                              ref={(el: HTMLDivElement) => {
+                                scroll = el
+                                restoreScroll()
+                              }}
+                              onScroll={handleScroll}
+                            >
+                              <Switch>
+                                <Match when={state()?.loaded && isImage()}>
+                                  <div class="px-6 py-4 pb-40">
+                                    <img
+                                      src={imageDataUrl()}
+                                      alt={path()}
+                                      class="max-w-full"
+                                      onLoad={() => requestAnimationFrame(restoreScroll)}
+                                    />
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded && isSvg()}>
+                                  <div class="flex flex-col gap-4 px-6 py-4">
+                                    {renderCode(svgContent() ?? "", "")}
+                                    <Show when={svgPreviewUrl()}>
+                                      <div class="flex justify-center pb-40">
+                                        <img src={svgPreviewUrl()} alt={path()} class="max-w-full max-h-96" />
+                                      </div>
+                                    </Show>
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded && isBinary()}>
+                                  <div class="h-full px-6 pb-42 flex flex-col items-center justify-center text-center gap-6">
+                                    <Mark class="w-14 opacity-10" />
+                                    <div class="flex flex-col gap-2 max-w-md">
+                                      <div class="text-14-semibold text-text-strong truncate">
+                                        {path()?.split("/").pop()}
+                                      </div>
+                                      <div class="text-14-regular text-text-weak">
+                                        {language.t("session.files.binaryContent")}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </Match>
+                                <Match when={state()?.loaded}>{renderCode(contents(), "pb-40")}</Match>
+                                <Match when={state()?.loading}>
+                                  <div class="px-6 py-4 text-text-weak">{language.t("common.loading")}...</div>
+                                </Match>
+                                <Match when={state()?.error}>
+                                  {(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}
+                                </Match>
+                              </Switch>
+                            </Tabs.Content>
+                          )
+                        }}
+                      </For>
+                    </Tabs>
+                    <DragOverlay>
+                      <Show when={store.activeDraggable}>
+                        {(tab) => {
+                          const path = createMemo(() => file.pathFromTab(tab()))
+                          return (
+                            <div class="relative px-6 h-12 flex items-center bg-background-stronger border-x border-border-weak-base border-b border-b-transparent">
+                              <Show when={path()}>{(p) => <FileVisual active path={p()} />}</Show>
+                            </div>
+                          )
+                        }}
+                      </Show>
+                    </DragOverlay>
+                  </DragDropProvider>
+                }
+              >
+                {reviewPanel()}
+              </Show>
+            </div>
+
+            <Show when={layout.fileTree.opened()}>
+              <div
+                id="file-tree-panel"
+                class="relative shrink-0 h-full"
+                style={{ width: `${layout.fileTree.width()}px` }}
+              >
+                <div class="h-full border-l border-border-weak-base flex flex-col overflow-hidden group/filetree">
+                  <Tabs
+                    variant="pill"
+                    value={fileTreeTab()}
+                    onChange={setFileTreeTabValue}
+                    class="h-full"
+                    data-scope="filetree"
+                  >
+                    <Tabs.List>
+                      <Tabs.Trigger value="changes" class="flex-1" classes={{ button: "w-full" }}>
+                        {reviewCount()}{" "}
+                        {language.t(reviewCount() === 1 ? "session.review.change.one" : "session.review.change.other")}
+                      </Tabs.Trigger>
+                      <Tabs.Trigger value="all" class="flex-1" classes={{ button: "w-full" }}>
+                        {language.t("session.files.all")}
+                      </Tabs.Trigger>
+                    </Tabs.List>
+                    <Tabs.Content value="changes" class="bg-background-base px-3 py-0">
+                      <Switch>
+                        <Match when={hasReview()}>
+                          <Show
+                            when={diffsReady()}
+                            fallback={
+                              <div class="px-2 py-2 text-12-regular text-text-weak">
+                                {language.t("common.loading")}
+                                {language.t("common.loading.ellipsis")}
+                              </div>
+                            }
+                          >
+                            <FileTree
+                              path=""
+                              allowed={diffFiles()}
+                              kinds={kinds()}
+                              draggable={false}
+                              active={activeDiff()}
+                              onFileClick={(node) => focusReviewDiff(node.path)}
+                            />
+                          </Show>
+                        </Match>
+                        <Match when={true}>
+                          <div class="mt-8 text-center text-12-regular text-text-weak">
+                            {language.t("session.review.noChanges")}
+                          </div>
+                        </Match>
+                      </Switch>
+                    </Tabs.Content>
+                    <Tabs.Content value="all" class="bg-background-base px-3 py-0">
+                      <FileTree
+                        path=""
+                        modified={diffFiles()}
+                        kinds={kinds()}
+                        onFileClick={(node) => openTab(file.tab(node.path))}
+                      />
+                    </Tabs.Content>
+                  </Tabs>
+                </div>
+                <ResizeHandle
+                  direction="horizontal"
+                  edge="start"
+                  size={layout.fileTree.width()}
+                  min={200}
+                  max={480}
+                  collapseThreshold={160}
+                  onResize={layout.fileTree.resize}
+                  onCollapse={layout.fileTree.close}
+                />
+              </div>
+            </Show>
+          </aside>
+        </Show>
       </div>
 
       <TerminalPanel />
