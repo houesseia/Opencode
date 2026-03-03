@@ -13,6 +13,8 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "@/util/locale"
 import type { PromptInfo } from "./history"
 import { useFrecency } from "./frecency"
+import { useProjectState } from "@tui/context/directory"
+import path from "path"
 
 function removeLineRange(input: string) {
   const hashIndex = input.lastIndexOf("#")
@@ -78,6 +80,7 @@ export function Autocomplete(props: {
   const sdk = useSDK()
   const sync = useSync()
   const command = useCommandDialog()
+  const projectState = useProjectState()
   const { theme } = useTheme()
   const dimensions = useTerminalDimensions()
   const frecency = useFrecency()
@@ -245,10 +248,10 @@ export function Autocomplete(props: {
         })
 
         const width = props.anchor().width - 4
+        const root = sync.data.path.directory || projectState.current || process.cwd()
         options.push(
           ...sortedFiles.map((item): AutocompleteOption => {
-            const baseDir = (sync.data.path.directory || process.cwd()).replace(/\/+$/, "")
-            const fullPath = `${baseDir}/${item}`
+            const fullPath = path.join(root, item)
             const urlObj = pathToFileURL(fullPath)
             let filename = item
             if (lineRange && !item.endsWith("/")) {

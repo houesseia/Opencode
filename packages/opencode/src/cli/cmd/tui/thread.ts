@@ -167,6 +167,10 @@ export const TuiThreadCommand = cmd({
         events = createEventSource(client)
       }
 
+      const switchProject = async (project: string) => {
+        await client.call("switchProject", { project })
+      }
+
       const tuiPromise = tui({
         url,
         config,
@@ -184,6 +188,7 @@ export const TuiThreadCommand = cmd({
         onExit: async () => {
           await client.call("shutdown", undefined)
         },
+        switchProject,
       })
 
       setTimeout(() => {
