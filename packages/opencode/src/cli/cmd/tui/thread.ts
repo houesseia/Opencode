@@ -184,6 +184,18 @@ export const TuiThreadCommand = cmd({
         onExit: async () => {
           await client.call("shutdown", undefined)
         },
+        onOpenWebUI: async () => {
+          if (shouldStartServer) return url
+          const defaultOpts = await resolveNetworkOptions({
+            port: 0,
+            hostname: "127.0.0.1",
+            mdns: false,
+            "mdns-domain": "opencode.local",
+            cors: [],
+          })
+          const server = await client.call("server", defaultOpts)
+          return server.url
+        },
       })
 
       setTimeout(() => {
