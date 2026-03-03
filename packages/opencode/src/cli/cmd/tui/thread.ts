@@ -122,6 +122,11 @@ export const TuiThreadCommand = cmd({
         Log.Default.error(e)
       }
       const client = Rpc.client<typeof rpc>(worker)
+
+      await client.call("setDirectory", { directory: cwd }).catch((error) => {
+        Log.Default.error("failed to set worker directory", { error })
+      })
+
       process.on("uncaughtException", (e) => {
         Log.Default.error(e)
       })
@@ -173,6 +178,7 @@ export const TuiThreadCommand = cmd({
         directory: cwd,
         fetch: customFetch,
         events,
+        directory: cwd,
         args: {
           continue: args.continue,
           sessionID: args.session,
