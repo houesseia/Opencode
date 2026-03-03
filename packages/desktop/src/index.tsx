@@ -400,6 +400,10 @@ const createPlatform = (): Platform => {
         }, "image/png")
       })
     },
+
+    killServerByPort: async (port: number) => {
+      await commands.killServerByPort(port).catch(() => undefined)
+    },
   }
 }
 
@@ -407,6 +411,12 @@ let menuTrigger = null as null | ((id: string) => void)
 createMenu((id) => {
   menuTrigger?.(id)
 })
+
+// Stops mousewheel events from reaching Tauri's pinch-to-zoom handler
+root?.addEventListener("mousewheel", (e) => {
+  e.stopPropagation()
+})
+
 void listenForDeepLinks()
 
 render(() => {

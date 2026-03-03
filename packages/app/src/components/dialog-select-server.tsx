@@ -6,7 +6,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { List } from "@opencode-ai/ui/list"
 import { TextField } from "@opencode-ai/ui/text-field"
-import { showToast } from "@opencode-ai/ui/toast"
+import { showToast, toaster } from "@opencode-ai/ui/toast"
 import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createResource, onCleanup, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -14,7 +14,11 @@ import { ServerHealthIndicator, ServerRow } from "@/components/server/server-row
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { normalizeServerUrl, ServerConnection, useServer } from "@/context/server"
+import { useSsh, ConnectionState, type ConnectionProfile, type SshConfigHost } from "@/context/ssh"
 import { checkServerHealth, type ServerHealth } from "@/utils/server-health"
+import { SshProfileList } from "./ssh-profile-list"
+import { DialogSshProfile } from "./dialog-ssh-profile"
+import { DialogSshPassword } from "./dialog-ssh-password"
 
 interface ServerFormProps {
   value: string
@@ -169,6 +173,7 @@ export function DialogSelectServer() {
   const dialog = useDialog()
   const server = useServer()
   const platform = usePlatform()
+  const ssh = useSsh()
   const language = useLanguage()
   const fetcher = platform.fetch ?? globalThis.fetch
   const { defaultUrl, canDefault, setDefault } = useDefaultServer(platform, language)
@@ -268,6 +273,32 @@ export function DialogSelectServer() {
       }),
     )
     setStore("status", reconcile(results))
+    
+    const isDesktop = platform.type === "desktop"
+    if (isDesktop) {
+      const activeConnectionUrls = new Set<string>()
+      for (const conn of ssh.connections()) {
+        if (conn.state === "connected" && conn.localEndpoint) {
+          const connUrl = `http://${conn.localEndpoint.host}:${conn.localEndpoint.port}`
+          activeConnectionUrls.add(connUrl)
+        }
+      }
+      
+      const serversToRemove: string[] = []
+      for (const url of items()) {
+        if (url.startsWith("http://127.0.0.1:") && 
+            !activeConnectionUrls.has(url) && 
+            results[url]?.healthy === false &&
+            url !== server.url) {
+          serversToRemove.push(url)
+        }
+      }
+      
+      for (const url of serversToRemove) {
+        console.log("[Server Dialog] Removing unreachable orphaned server:", url)
+        server.remove(url)
+      }
+    }
   }
 
   createEffect(() => {
@@ -287,6 +318,164 @@ export function DialogSelectServer() {
     }
     server.setActive(ServerConnection.key(conn))
     navigate("/")
+  }
+
+  function isSshConnection(input: string): boolean {
+    const trimmed = input.trim()
+    if (!trimmed) return false
+    
+    if (/^https?:\/\//.test(trimmed)) return false
+    
+    const sshPattern = /^([a-zA-Z0-9._-]+@)?[a-zA-Z0-9._-]+(:\d+)?$/
+    return sshPattern.test(trimmed)
+  }
+
+  function parseSshConnection(input: string): { user?: string; host: string; port?: number } | null {
+    const trimmed = input.trim()
+    if (!isSshConnection(trimmed)) return null
+
+    const match = trimmed.match(/^([a-zA-Z0-9._-]+@)?([a-zA-Z0-9._-]+)(:(\d+))?$/)
+    if (!match) return null
+
+    const user = match[1] ? match[1].slice(0, -1) : undefined
+    const host = match[2]
+    const port = match[4] ? parseInt(match[4], 10) : undefined
+
+    return { user, host, port }
+  }
+
+  async function tauriInvoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+    if (typeof window === "undefined" || !("__TAURI__" in window)) {
+      throw new Error("Tauri API not available")
+    }
+    const { invoke } = await import("@tauri-apps/api/core")
+    return invoke<T>(cmd, args)
+  }
+
+  async function handleSshConnection(input: string) {
+    const parsed = parseSshConnection(input)
+    if (!parsed) {
+      throw new Error("Invalid SSH connection string")
+    }
+
+    const configHosts = ssh.configHosts()
+    const profiles = ssh.profiles()
+
+    const matchingConfigHost = configHosts.find(
+      (h) => h.host === parsed.host && (!parsed.user || h.user === parsed.user) && (!parsed.port || h.port === parsed.port)
+    )
+
+    if (matchingConfigHost) {
+      const existingProfile = profiles.find(
+        (p) => p.host === matchingConfigHost.host && p.name === matchingConfigHost.name
+      )
+
+      if (existingProfile) {
+        await connectToProfile(existingProfile)
+        return
+      }
+
+      const profile: ConnectionProfile = {
+        id: `ssh-config-${matchingConfigHost.name}`,
+        name: matchingConfigHost.name,
+        host: matchingConfigHost.host,
+        user: matchingConfigHost.user,
+        port: matchingConfigHost.port,
+        identityFile: matchingConfigHost.identity_file,
+        proxyJump: matchingConfigHost.proxy_jump,
+        sshConfigMode: "pass-through",
+        remoteServerPorts: [],
+        remoteHost: "127.0.0.1",
+        bootstrapEnabled: true,
+        autoReconnect: true,
+        createdAt: new Date().toISOString(),
+      }
+
+      await ssh.saveProfile(profile)
+      await connectToProfile(profile)
+      return
+    }
+
+    const existingProfile = profiles.find(
+      (p) => p.host === parsed.host && (!parsed.user || p.user === parsed.user) && (!parsed.port || p.port === parsed.port)
+    )
+
+    if (existingProfile) {
+      await connectToProfile(existingProfile)
+      return
+    }
+
+    const profileName = parsed.user ? `${parsed.user}@${parsed.host}` : parsed.host
+    const profile: ConnectionProfile = {
+      id: `profile-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      name: profileName,
+      host: parsed.host,
+      user: parsed.user,
+      port: parsed.port,
+      sshConfigMode: "pass-through",
+      remoteServerPorts: [],
+      remoteHost: "127.0.0.1",
+      bootstrapEnabled: true,
+      autoReconnect: true,
+      createdAt: new Date().toISOString(),
+    }
+
+    await ssh.saveProfile(profile)
+    await connectToProfile(profile)
+  }
+
+  async function connectToProfile(profile: ConnectionProfile, password?: string) {
+    const connectingToast = showToast({
+      title: "Connecting",
+      description: `Connecting to ${profile.name}...`,
+      persistent: true,
+    })
+
+    try {
+      const connection = await ssh.connect(profile.id, password)
+
+      if (connection.state === ConnectionState.Connected) {
+        toaster.dismiss(connectingToast)
+        showToast({
+          title: "Connected",
+          description: `Successfully connected to ${profile.name}`,
+          variant: "success",
+        })
+        resetAdd()
+        dialog.close()
+      } else {
+        toaster.dismiss(connectingToast)
+      }
+    } catch (error) {
+      toaster.dismiss(connectingToast)
+      const errorMessage = error instanceof Error ? error.message : String(error)
+
+      if (errorMessage.includes("SSH_PASSWORD_REQUIRED:")) {
+        const sshpassAvailable = await tauriInvoke<boolean>("ssh_check_sshpass_available").catch(() => false)
+
+        if (!sshpassAvailable) {
+          setStore("addServer", { 
+            error: "Password authentication requires sshpass. Install sshpass or set up SSH key-based authentication." 
+          })
+          throw error
+        }
+
+        dialog.show(() => (
+          <DialogSshPassword
+            host={profile.host}
+            user={profile.user}
+            onConfirm={(pwd) => {
+              connectToProfile(profile, pwd)
+            }}
+            onCancel={() => {
+              setStore("addServer", { adding: false })
+            }}
+          />
+        ))
+      } else {
+        throw error
+      }
+    }
   }
 
   const handleAddChange = (value: string) => {
@@ -349,9 +538,27 @@ export function DialogSelectServer() {
 
   async function handleAdd(value: string) {
     if (store.addServer.adding) return
-    const normalized = normalizeServerUrl(value)
+    
+    const trimmed = value.trim()
+    if (!trimmed) return
+
+    const isDesktop = platform.type === "desktop"
+    if (isSshConnection(trimmed) && isDesktop) {
+      try {
+        await handleSshConnection(trimmed)
+        return
+      } catch (error) {
+        setStore("addServer", { 
+          error: error instanceof Error ? error.message : String(error),
+          adding: false 
+        })
+        return
+      }
+    }
+
+    const normalized = normalizeServerUrl(trimmed)
     if (!normalized) {
-      resetAdd()
+      setStore("addServer", { error: "Invalid server URL" })
       return
     }
 
@@ -614,6 +821,15 @@ export function DialogSelectServer() {
               )
             }}
           </List>
+        </Show>
+
+        <Show when={!isFormMode() && platform.type === "desktop"}>
+          <div class="px-5">
+            <div class="mt-2">
+              <h3 class="text-14-regular text-text-weak mb-2">SSH Connections</h3>
+              <SshProfileList />
+            </div>
+          </div>
         </Show>
 
         <div class="px-5 pb-5">

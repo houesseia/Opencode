@@ -1,4 +1,7 @@
 mod cli;
+#[cfg(windows)]
+mod job_object;
+mod ssh;
 mod constants;
 #[cfg(target_os = "linux")]
 pub mod linux_display;
@@ -110,6 +113,80 @@ fn kill_sidecar(app: AppHandle) {
     tracing::info!("Killed server");
 }
 
+#[tauri::command]
+#[specta::specta]
+async fn kill_server_by_port(port: u16) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        
+        let output = Command::new("lsof")
+            .args(["-ti", &format!(":{}", port)])
+            .output()
+            .map_err(|e| format!("Failed to run lsof: {}", e))?;
+        
+        if output.stdout.is_empty() {
+            return Ok(());
+        }
+        
+        let pid_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if pid_str.is_empty() {
+            return Ok(());
+        }
+        
+        let _ = Command::new("kill")
+            .args(["-9", &pid_str])
+            .output()
+            .map_err(|e| format!("Failed to kill process: {}", e))?;
+        
+        Ok(())
+    }
+    
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        
+        let output = Command::new("fuser")
+            .args(["-k", &format!("{}/tcp", port)])
+            .output()
+            .map_err(|e| format!("Failed to run fuser: {}", e))?;
+        
+        Ok(())
+    }
+    
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        
+        let output = Command::new("netstat")
+            .args(["-ano"])
+            .output()
+            .map_err(|e| format!("Failed to run netstat: {}", e))?;
+        
+        let output_str = String::from_utf8_lossy(&output.stdout);
+        for line in output_str.lines() {
+            if line.contains(&format!(":{}", port)) && line.contains("LISTENING") {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if let Some(pid) = parts.last() {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/PID", pid])
+                        .output()
+                        .map_err(|e| format!("Failed to kill process: {}", e))?;
+                }
+            }
+        }
+        
+        Ok(())
+    }
+    
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("Unsupported platform".to_string())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 fn get_logs() -> String {
     logging::tail()
 }
@@ -364,6 +441,12 @@ pub fn run() {
             // ensuring all buffered logs are flushed on shutdown.
             handle.manage(logging::init(&log_dir));
 
+            // Initialize SSH connection state
+            handle.manage(ssh::SshConnectionState::new());
+
+            #[cfg(windows)]
+            handle.manage(job_object::JobObjectState::new());
+
             builder.mount_events(&handle);
             tauri::async_runtime::spawn(initialize(handle));
 
@@ -382,6 +465,14 @@ pub fn run() {
                 tracing::info!("Received Exit");
 
                 kill_sidecar(app.clone());
+                
+                // Cleanup SSH connections on exit
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = ssh::ssh_cleanup_all_connections(app_clone).await {
+                        tracing::error!("Failed to cleanup SSH connections: {}", e);
+                    }
+                });
             }
         });
 }
@@ -391,6 +482,7 @@ fn make_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         // Then register them (separated by a comma)
         .commands(tauri_specta::collect_commands![
             kill_sidecar,
+            kill_server_by_port,
             cli::install_cli,
             await_initialization,
             server::get_default_server_url,
@@ -403,7 +495,19 @@ fn make_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             check_app_exists,
             wsl_path,
             resolve_app_path,
-            open_path
+            open_path,
+            ssh::ssh_list_profiles,
+            ssh::ssh_get_profile,
+            ssh::ssh_save_profile,
+            ssh::ssh_delete_profile,
+            ssh::ssh_get_profiles_dir,
+            ssh::ssh_connect_profile,
+            ssh::ssh_check_sshpass_available,
+            ssh::ssh_disconnect_profile,
+            ssh::ssh_get_connection_state,
+            ssh::ssh_get_connection,
+            ssh::ssh_list_connections,
+            ssh::ssh_list_config_hosts
         ])
         .events(tauri_specta::collect_events![
             LoadingWindowComplete,

@@ -55,6 +55,7 @@ import { DialogSelectDirectory } from "@/components/dialog-select-directory"
 import { DialogEditProject } from "@/components/dialog-edit-project"
 import { Titlebar } from "@/components/titlebar"
 import { useServer } from "@/context/server"
+import { useSsh } from "@/context/ssh"
 import { useLanguage, type Locale } from "@/context/language"
 import {
   childMapByParent,
@@ -104,6 +105,7 @@ export default function Layout(props: ParentProps) {
   const platform = usePlatform()
   const settings = useSettings()
   const server = useServer()
+  const ssh = useSsh()
   const notification = useNotification()
   const permission = usePermission()
   const navigate = useNavigate()
@@ -1261,7 +1263,8 @@ export default function Layout(props: ParentProps) {
       }
     }
 
-    if (platform.openDirectoryPickerDialog && server.isLocal()) {
+    const isActuallyLocal = server.isLocal() && !ssh.getProfileAddressForUrl(server.url)
+    if (platform.openDirectoryPickerDialog && isActuallyLocal) {
       const result = await platform.openDirectoryPickerDialog?.({
         title: language.t("command.project.open"),
         multiple: true,

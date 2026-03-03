@@ -13,6 +13,7 @@ import { DialogSelectServer } from "@/components/dialog-select-server"
 import { useServer } from "@/context/server"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
+import { useSsh } from "@/context/ssh"
 
 export default function Home() {
   const sync = useGlobalSync()
@@ -21,8 +22,14 @@ export default function Home() {
   const dialog = useDialog()
   const navigate = useNavigate()
   const server = useServer()
+  const ssh = useSsh()
   const language = useLanguage()
   const homedir = createMemo(() => sync.data.path.home)
+  const serverDisplayName = createMemo(() => {
+    const sshAddress = ssh.getProfileAddressForUrl(server.url)
+    return sshAddress || server.name
+  })
+
   const recent = createMemo(() => {
     return sync.data.project
       .slice()
@@ -54,7 +61,8 @@ export default function Home() {
       }
     }
 
-    if (platform.openDirectoryPickerDialog && server.isLocal()) {
+    const isActuallyLocal = server.isLocal() && !ssh.getProfileAddressForUrl(server.url)
+    if (platform.openDirectoryPickerDialog && isActuallyLocal) {
       const result = await platform.openDirectoryPickerDialog?.({
         title: language.t("command.project.open"),
         multiple: true,
@@ -83,7 +91,7 @@ export default function Home() {
             [serverDotClass()]: true,
           }}
         />
-        {server.name}
+        {serverDisplayName()}
       </Button>
       <Switch>
         <Match when={sync.data.project.length > 0}>

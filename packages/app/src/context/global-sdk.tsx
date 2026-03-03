@@ -1,7 +1,7 @@
 import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
-import { batch, onCleanup } from "solid-js"
+import { batch, createMemo, onCleanup } from "solid-js"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
 import { usePlatform } from "./platform"
@@ -206,15 +206,21 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       flush()
     })
 
-    const sdk = createSdkForServer({
-      server: server.current.http,
-      fetch: platform.fetch,
-      throwOnError: true,
+    const sdk = createMemo(() => {
+      const s = server.current
+      if (!s) throw new Error("Server not available")
+      return createSdkForServer({
+        server: s.http,
+        fetch: platform.fetch,
+        throwOnError: true,
+      })
     })
 
     return {
-      url: currentServer.http.url,
-      client: sdk,
+      url: server.url,
+      get client() {
+        return sdk()
+      },
       event: emitter,
       createClient(opts: Omit<Parameters<typeof createSdkForServer>[0], "server" | "fetch">) {
         const s = server.current

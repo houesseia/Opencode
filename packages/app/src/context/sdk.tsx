@@ -12,7 +12,6 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
   name: "SDK",
   init: (props: { directory: Accessor<string> }) => {
     const globalSDK = useGlobalSDK()
-
     const directory = createMemo(props.directory)
     const client = createMemo(() =>
       globalSDK.createClient({

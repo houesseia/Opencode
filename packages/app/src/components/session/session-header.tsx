@@ -1,3 +1,20 @@
+import { createEffect, createMemo, createResource, For, onCleanup, Show } from "solid-js"
+import { createStore } from "solid-js/store"
+import { Portal } from "solid-js/web"
+import { useParams } from "@solidjs/router"
+import { useLayout } from "@/context/layout"
+import { useCommand } from "@/context/command"
+import { useServer } from "@/context/server"
+import { useSsh } from "@/context/ssh"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { useSync } from "@/context/sync"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
+import { decode64 } from "@/utils/base64"
+import { Persist, persisted } from "@/utils/persist"
+import { getFilename } from "@opencode-ai/util/path"
+import { iife } from "@opencode-ai/util/iife"
 import { AppIcon } from "@opencode-ai/ui/app-icon"
 import { Button } from "@opencode-ai/ui/button"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
@@ -9,20 +26,6 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
-import { getFilename } from "@opencode-ai/util/path"
-import { useParams } from "@solidjs/router"
-import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
-import { createStore } from "solid-js/store"
-import { Portal } from "solid-js/web"
-import { useCommand } from "@/context/command"
-import { useGlobalSDK } from "@/context/global-sdk"
-import { useLanguage } from "@/context/language"
-import { useLayout } from "@/context/layout"
-import { usePlatform } from "@/context/platform"
-import { useServer } from "@/context/server"
-import { useSync } from "@/context/sync"
-import { decode64 } from "@/utils/base64"
-import { Persist, persisted } from "@/utils/persist"
 import { StatusPopover } from "../status-popover"
 
 const OPEN_APPS = [
@@ -225,7 +228,9 @@ export function SessionHeader() {
   const layout = useLayout()
   const params = useParams()
   const command = useCommand()
+  const ssh = useSsh()
   const server = useServer()
+  const dialog = useDialog()
   const sync = useSync()
   const platform = usePlatform()
   const language = useLanguage()
@@ -247,7 +252,11 @@ export function SessionHeader() {
   const shareEnabled = createMemo(() => sync.data.config.share !== "disabled")
   const showShare = createMemo(() => shareEnabled() && !!params.id)
   const sessionKey = createMemo(() => `${params.dir}${params.id ? "/" + params.id : ""}`)
-  const view = createMemo(() => layout.view(sessionKey))
+  const view = createMemo(() => layout.view(sessionKey()))
+  const serverDisplayName = createMemo(() => {
+    const sshAddress = ssh.getProfileAddressForUrl(server.url)
+    return sshAddress || server.name
+  })
   const os = createMemo(() => detectOS(platform))
 
   const [exists, setExists] = createStore<Partial<Record<OpenApp, boolean>>>({
@@ -702,6 +711,77 @@ export function SessionHeader() {
                     </Button>
                   </TooltipKeybind>
                 </div>
+              </div>
+              </div>
+              <Show when={currentSession() && !parentSession()}>
+                <TooltipKeybind class="hidden xl:block" title="New session" keybind={command.keybind("session.new")}>
+                  <IconButton as={A} href={`/${params.dir}/session`} icon="edit-small-2" variant="ghost" />
+                </TooltipKeybind>
+              </Show>
+            </div>
+            <div class="flex items-center gap-3">
+              <div class="hidden md:flex items-center gap-1">
+                <Button
+                  size="small"
+                  variant="ghost"
+                  onClick={() => {
+                    dialog.show(() => <DialogSelectServer />)
+                  }}
+                >
+                  <div
+                    classList={{
+                      "size-1.5 rounded-full": true,
+                      "bg-icon-success-base": server.healthy() === true,
+                      "bg-icon-critical-base": server.healthy() === false,
+                      "bg-border-weak-base": server.healthy() === undefined,
+                    }}
+                  />
+                  <Icon name="server" size="small" class="text-icon-weak" />
+                  <span class="text-12-regular text-text-weak truncate max-w-[200px]">{serverDisplayName()}</span>
+                </Button>
+                <SessionLspIndicator />
+                <SessionMcpIndicator />
+              </div>
+              <div class="flex items-center gap-1">
+                <Show when={currentSession()?.summary?.files}>
+                  <TooltipKeybind
+                    class="hidden md:block shrink-0"
+                    title="Toggle review"
+                    keybind={command.keybind("review.toggle")}
+                  >
+                    <Button
+                      variant="ghost"
+                      class="group/review-toggle size-6 p-0"
+                      onClick={() => view().reviewPanel.toggle()}
+                    >
+                      {iife(() => {
+                        const [url] = createResource(
+                          () => currentSession(),
+                          async (session) => {
+                            if (!session) return
+                            let shareURL = session.share?.url
+                            if (!shareURL) {
+                              shareURL = await globalSDK.client.session
+                                .share({ sessionID: session.id, directory: projectDirectory() })
+                                .then((r) => r.data?.share?.url)
+                                .catch((e) => {
+                                  console.error("Failed to share session", e)
+                                  return undefined
+                                })
+                            }
+                            return shareURL
+                          },
+                          { initialValue: "" },
+                        )
+                        return (
+                          <Show when={url.latest}>
+                            {(shareUrl) => <TextField value={shareUrl()} readOnly copyable class="w-72" />}
+                          </Show>
+                        )
+                      })}
+                    </Button>
+                  </TooltipKeybind>
+                </Show>
               </div>
             </div>
           </Portal>

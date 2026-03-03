@@ -63,6 +63,9 @@ export type Platform = {
   /** Set the default server URL to use on app startup (platform-specific) */
   setDefaultServerUrl?(url: string | null): Promise<void> | void
 
+  /** Kill a server process by port (desktop only) */
+  killServerByPort?(port: number): Promise<void>
+
   /** Get the configured WSL integration (desktop only) */
   getWslEnabled?(): Promise<boolean>
 

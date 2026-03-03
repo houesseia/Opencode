@@ -7,10 +7,14 @@ import type {
   ProviderListResponse,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
+import { Binary } from "@opencode-ai/util/binary"
+import { retry } from "@opencode-ai/util/retry"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/util/path"
 import {
+  batch,
   createContext,
+  createEffect,
   getOwner,
   Match,
   onCleanup,
@@ -22,6 +26,7 @@ import {
 } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
 import { Persist, persisted } from "@/utils/persist"
 import type { InitError } from "../pages/error"
 import { useGlobalSDK } from "./global-sdk"
@@ -52,9 +57,12 @@ type GlobalStore = {
 
 function createGlobalSync() {
   const globalSDK = useGlobalSDK()
+  const platform = usePlatform()
   const language = useLanguage()
   const owner = getOwner()
   if (!owner) throw new Error("GlobalSync must be created within owner")
+
+  let lastUrl: string | undefined = undefined
 
   const sdkCache = new Map<string, OpencodeClient>()
   const booting = new Map<string, Promise<void>>()
@@ -340,6 +348,18 @@ function createGlobalSync() {
 
   onMount(() => {
     void bootstrap()
+  })
+
+  createEffect(() => {
+    const currentUrl = globalSDK.url
+    if (currentUrl && currentUrl !== lastUrl) {
+      lastUrl = currentUrl
+      if (globalStore.ready) {
+        console.log("[GlobalSync] Server URL changed to:", currentUrl, "re-bootstrapping to get remote paths")
+        setGlobalStore("ready", false)
+        bootstrap()
+      }
+    }
   })
 
   const projectApi = {
