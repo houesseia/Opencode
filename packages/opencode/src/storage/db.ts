@@ -10,7 +10,7 @@ import { Log } from "../util/log"
 import { NamedError } from "@opencode-ai/util/error"
 import z from "zod"
 import path from "path"
-import { readFileSync, readdirSync, existsSync } from "fs"
+import { readFileSync, readdirSync, existsSync, statfsSync, unlinkSync } from "fs"
 import * as schema from "./schema"
 
 declare const OPENCODE_MIGRATIONS: { sql: string; timestamp: number }[] | undefined
@@ -25,7 +25,8 @@ export const NotFoundError = NamedError.create(
 const log = Log.create({ service: "db" })
 
 export namespace Database {
-  export const Path = path.join(Global.Path.data, "opencode.db")
+  /** Actual database path, set when Client is initialized. Falls back to default. */
+  export let Path = path.join(Global.Path.data, "opencode.db")
   type Schema = typeof schema
   export type Transaction = SQLiteTransaction<"sync", void, Schema>
 
@@ -69,18 +70,74 @@ export namespace Database {
     return sql.sort((a, b) => a.timestamp - b.timestamp)
   }
 
+  function isNFS(dir: string): boolean {
+    try {
+      // NFS magic number: 0x6969
+      return statfsSync(dir).type === 0x6969
+    } catch {
+      return false
+    }
+  }
+
+  function removeDatabase(dbPath: string) {
+    for (const suffix of ["", "-shm", "-wal"]) {
+      try {
+        unlinkSync(dbPath + suffix)
+      } catch {}
+    }
+  }
+
   export const Client = lazy(() => {
-    log.info("opening database", { path: path.join(Global.Path.data, "opencode.db") })
+    const dbPath = path.join(Global.Path.data, "opencode.db")
+    const nfs = isNFS(Global.Path.data)
+    Path = dbPath
+    log.info("opening database", { path: dbPath, nfs })
 
-    const sqlite = new BunDatabase(path.join(Global.Path.data, "opencode.db"), { create: true })
-    state.sqlite = sqlite
+    let sqlite: BunDatabase
+    try {
+      sqlite = new BunDatabase(dbPath, { create: true })
 
-    sqlite.run("PRAGMA journal_mode = WAL")
-    sqlite.run("PRAGMA synchronous = NORMAL")
+      // quick_check is fast (unlike integrity_check which reads every page and
+      // can hang indefinitely on large corrupt databases)
+      const result = sqlite.prepare("PRAGMA quick_check").get() as { quick_check: string } | undefined
+      if (result?.quick_check !== "ok") {
+        log.warn("database corrupted, recreating", { path: dbPath, check: result?.quick_check })
+        sqlite.close()
+        removeDatabase(dbPath)
+        sqlite = new BunDatabase(dbPath, { create: true })
+      }
+    } catch (e) {
+      // Database file itself may be unreadable/corrupt — remove and retry
+      log.warn("database open failed, recreating", { path: dbPath, error: String(e) })
+      removeDatabase(dbPath)
+      sqlite = new BunDatabase(dbPath, { create: true })
+    }
+
+    // busy_timeout must be set first — changing journal mode requires an
+    // exclusive lock and NFS can have stale locks from killed processes.
     sqlite.run("PRAGMA busy_timeout = 5000")
+
+    // WAL mode uses mmap'd shared memory (-shm file) for coordination, which
+    // is fundamentally broken on NFS — concurrent writers corrupt the database.
+    // DELETE mode uses only file-level locks (handled by NFS lock manager).
+    if (nfs) {
+      log.info("NFS detected, using DELETE journal mode to avoid WAL/mmap corruption")
+      try {
+        sqlite.run("PRAGMA journal_mode = DELETE")
+      } catch (e) {
+        // Stale NFS locks can block journal mode changes — log and continue.
+        // The database may still be in WAL mode but at least it won't crash.
+        log.warn("failed to set DELETE journal mode, continuing with current mode", { error: String(e) })
+      }
+    } else {
+      sqlite.run("PRAGMA journal_mode = WAL")
+      try { sqlite.run("PRAGMA wal_checkpoint(PASSIVE)") } catch {}
+    }
+    sqlite.run("PRAGMA synchronous = NORMAL")
     sqlite.run("PRAGMA cache_size = -64000")
     sqlite.run("PRAGMA foreign_keys = ON")
-    sqlite.run("PRAGMA wal_checkpoint(PASSIVE)")
+
+    state.sqlite = sqlite
 
     const db = drizzle({ client: sqlite, schema })
 
