@@ -6,6 +6,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import {
   CallToolResultSchema,
+  type CallToolResult,
   type Tool as MCPToolDef,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js"
@@ -22,7 +23,7 @@ import { McpAuth } from "./auth"
 import { BusEvent } from "../bus/bus-event"
 import { Bus } from "@/bus"
 import { TuiEvent } from "@/cli/cmd/tui/event"
-import open from "open"
+import { Browser } from "@/util/browser"
 
 export namespace MCP {
   const log = Log.create({ service: "mcp" })
@@ -132,7 +133,7 @@ export namespace MCP {
       description: mcpTool.description ?? "",
       inputSchema: jsonSchema(schema),
       execute: async (args: unknown) => {
-        return client.callTool(
+        const result = (await client.callTool(
           {
             name: mcpTool.name,
             arguments: (args || {}) as Record<string, unknown>,
@@ -142,7 +143,17 @@ export namespace MCP {
             resetTimeoutOnProgress: true,
             timeout,
           },
-        )
+        )) as CallToolResult
+        const content = Array.isArray(result?.content) ? result.content : []
+        const text = content
+          .filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
+          .map((c) => c.text)
+          .join("\n")
+        return {
+          output: text || JSON.stringify(result ?? {}),
+          title: mcpTool.name,
+          metadata: { isError: result?.isError },
+        }
       },
     })
   }
@@ -345,6 +356,7 @@ export namespace MCP {
       let authProvider: McpOAuthProvider | undefined
 
       if (!oauthDisabled) {
+        await McpOAuthCallback.ensureRunning()
         authProvider = new McpOAuthProvider(
           key,
           mcp.url,
@@ -359,6 +371,7 @@ export namespace MCP {
               // Store the URL - actual browser opening is handled by startAuth
             },
           },
+          McpOAuthCallback.port(),
         )
       }
 
@@ -417,10 +430,9 @@ export namespace MCP {
               // Store transport for later finishAuth call
               pendingOAuthTransports.set(key, transport)
               status = { status: "needs_auth" as const }
-              // Show toast for needs_auth
               Bus.publish(TuiEvent.ToastShow, {
                 title: "MCP Authentication Required",
-                message: `Server "${key}" requires authentication. Run: opencode mcp auth ${key}`,
+                message: `Server "${key}" requires authentication. Enable it to start the auth flow.`,
                 variant: "warning",
                 duration: 8000,
               }).catch((e) => log.debug("failed to show toast", { error: e }))
@@ -428,7 +440,7 @@ export namespace MCP {
             break
           }
 
-          log.debug("transport connection failed", {
+          log.info("transport connection failed", {
             key,
             transport: name,
             url: mcp.url,
@@ -572,6 +584,17 @@ export namespace MCP {
         error: "Unknown error during connection",
       }
       return
+    }
+
+    if (result.status.status === "needs_auth") {
+      try {
+        const authResult = await authenticate(name)
+        const s = await state()
+        s.status[name] = authResult
+        return
+      } catch (error) {
+        log.error("auto-auth failed during connect", { name, error })
+      }
     }
 
     const s = await state()
@@ -766,8 +789,9 @@ export namespace MCP {
     // Start the callback server
     await McpOAuthCallback.ensureRunning()
 
-    // Generate and store a cryptographically secure state parameter BEFORE creating the provider
-    // The SDK will call provider.state() to read this value
+    // Clear stale auth data so we start fresh
+    await McpAuth.remove(mcpName)
+
     const oauthState = Array.from(crypto.getRandomValues(new Uint8Array(32)))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("")
@@ -790,6 +814,7 @@ export namespace MCP {
           capturedUrl = url
         },
       },
+      McpOAuthCallback.port(),
     )
 
     // Create transport with auth provider
@@ -843,14 +868,10 @@ export namespace MCP {
     // when the IdP has an active SSO session and redirects immediately
     const callbackPromise = McpOAuthCallback.waitForCallback(oauthState)
 
-    try {
-      const subprocess = await open(authorizationUrl)
-      // The open package spawns a detached process and returns immediately.
-      // We need to listen for errors which fire asynchronously:
-      // - "error" event: command not found (ENOENT)
-      // - "exit" with non-zero code: command exists but failed (e.g., no display)
+    const subprocess = await Browser.open(authorizationUrl, { callbackPort: McpOAuthCallback.port() })
+    if (subprocess) {
+      // Not in VS Code context — wait for subprocess errors
       await new Promise<void>((resolve, reject) => {
-        // Give the process a moment to fail if it's going to
         const timeout = setTimeout(() => resolve(), 500)
         subprocess.on("error", (error) => {
           clearTimeout(timeout)
@@ -862,12 +883,10 @@ export namespace MCP {
             reject(new Error(`Browser open failed with exit code ${code}`))
           }
         })
+      }).catch((error) => {
+        log.warn("failed to open browser, user must open URL manually", { mcpName, error })
+        Bus.publish(BrowserOpenFailed, { mcpName, url: authorizationUrl })
       })
-    } catch (error) {
-      // Browser opening failed (e.g., in remote/headless sessions like SSH, devcontainers)
-      // Emit event so CLI can display the URL for manual opening
-      log.warn("failed to open browser, user must open URL manually", { mcpName, error })
-      Bus.publish(BrowserOpenFailed, { mcpName, url: authorizationUrl })
     }
 
     // Wait for callback using the already-registered promise

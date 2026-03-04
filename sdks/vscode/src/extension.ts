@@ -2,17 +2,23 @@
 export function deactivate() {}
 
 import * as vscode from "vscode"
+import { parseSSELines, isBrowserOpen, createDeduplicator } from "./sse"
 
 const TERMINAL_NAME = "opencode"
 
+const sseConnections = new Map<vscode.Terminal, AbortController>()
+const dedup = createDeduplicator()
+const log = vscode.window.createOutputChannel("opencode", { log: true })
+
 export function activate(context: vscode.ExtensionContext) {
+  context.subscriptions.push(log)
   let openNewTerminalDisposable = vscode.commands.registerCommand("opencode.openNewTerminal", async () => {
     await openTerminal()
   })
 
   let openTerminalDisposable = vscode.commands.registerCommand("opencode.openTerminal", async () => {
     // An opencode terminal already exists => focus it
-    const existingTerminal = vscode.window.terminals.find((t) => t.name === TERMINAL_NAME)
+    const existingTerminal = vscode.window.terminals.find((t: vscode.Terminal) => t.name === TERMINAL_NAME)
     if (existingTerminal) {
       existingTerminal.show()
       return
@@ -33,14 +39,98 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     if (terminal.name === TERMINAL_NAME) {
-      // @ts-ignore
-      const port = terminal.creationOptions.env?.["_EXTENSION_OPENCODE_PORT"]
+      const options = terminal.creationOptions as vscode.TerminalOptions
+      const port = options.env?.["_EXTENSION_OPENCODE_PORT"]
       port ? await appendPrompt(parseInt(port), fileRef) : terminal.sendText(fileRef, false)
       terminal.show()
     }
   })
 
-  context.subscriptions.push(openTerminalDisposable, addFilepathDisposable)
+  context.subscriptions.push(openTerminalDisposable, addFilepathDisposable, openNewTerminalDisposable)
+
+  const terminalCloseListener = vscode.window.onDidCloseTerminal((terminal: vscode.Terminal) => {
+    const controller = sseConnections.get(terminal)
+    if (controller) {
+      controller.abort()
+      sseConnections.delete(terminal)
+    }
+  })
+  context.subscriptions.push(terminalCloseListener)
+
+  async function connectSSE(port: number, terminal: vscode.Terminal, signal: AbortSignal) {
+    let backoff = 1000
+    const maxBackoff = 30000
+
+    async function connect() {
+      if (signal.aborted) return
+
+      log.info(`[sse] connecting to http://localhost:${port}/global/event`)
+      const response = await fetch(`http://localhost:${port}/global/event`, { signal }).catch((e) => {
+        log.debug(`[sse] fetch failed: ${e}`)
+        return null
+      })
+      if (!response || !response.body) {
+        if (signal.aborted) return
+        log.debug(`[sse] no response, retrying in ${backoff}ms`)
+        await new Promise((resolve) => setTimeout(resolve, backoff))
+        backoff = Math.min(backoff * 2, maxBackoff)
+        return connect()
+      }
+
+      log.info(`[sse] connected to port ${port}`)
+      backoff = 1000
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const result = parseSSELines(buffer)
+          buffer = result.remainder
+
+          for (const event of result.events) {
+            log.debug(`[sse] event: ${event.type}`)
+            if (!isBrowserOpen(event)) continue
+
+            const url = event.properties.url
+            const callbackPort = event.properties.callbackPort
+            log.info(`[sse] browser.open event: url=${url}, callbackPort=${callbackPort}`)
+
+            if (dedup.isDuplicate(url)) {
+              log.debug(`[sse] duplicate url, skipping`)
+              continue
+            }
+
+            if (callbackPort) {
+              log.info(`[sse] calling asExternalUri for callback port ${callbackPort}`)
+              const mapped = await vscode.env.asExternalUri(vscode.Uri.parse(`http://127.0.0.1:${callbackPort}`))
+              log.info(`[sse] asExternalUri result: ${mapped.toString()}`)
+            }
+
+            log.info(`[sse] calling openExternal: ${url}`)
+            const opened = await vscode.env.openExternal(vscode.Uri.parse(url))
+            log.info(`[sse] openExternal result: ${opened}`)
+          }
+        }
+      } catch (e) {
+        if (signal.aborted) return
+        log.error(`[sse] stream error: ${e}`)
+      }
+
+      if (!signal.aborted) {
+        log.info(`[sse] stream ended, reconnecting in ${backoff}ms`)
+        await new Promise((resolve) => setTimeout(resolve, backoff))
+        backoff = Math.min(backoff * 2, maxBackoff)
+        return connect()
+      }
+    }
+
+    connect().catch((e) => log.error(`[sse] connect failed: ${e}`))
+  }
 
   async function openTerminal() {
     // Create a new terminal in split screen
@@ -63,6 +153,10 @@ export function activate(context: vscode.ExtensionContext) {
 
     terminal.show()
     terminal.sendText(`opencode --port ${port}`)
+
+    const controller = new AbortController()
+    sseConnections.set(terminal, controller)
+    connectSSE(port, terminal, controller.signal)
 
     const fileRef = getActiveFile()
     if (!fileRef) {
