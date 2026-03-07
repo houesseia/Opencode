@@ -149,16 +149,21 @@ export namespace SessionProcessor {
                   const grown = acc.bytes - (match.state.received ?? 0) >= THROTTLE_BYTES
                   if (found || elapsed || grown) {
                     acc.last = now
-                    const updated = await Session.updatePart({
-                      ...match,
-                      state: {
-                        status: "pending",
-                        input: acc.path ? { ...match.state.input, filePath: acc.path } : match.state.input,
-                        raw: match.state.raw,
-                        received: acc.bytes,
-                      },
-                    })
-                    toolcalls[value.id] = updated as MessageV2.ToolPart
+                    try {
+                      const updated = await Session.updatePart({
+                        ...match,
+                        state: {
+                          status: "pending",
+                          input: acc.path ? { ...match.state.input, filePath: acc.path } : match.state.input,
+                          raw: match.state.raw,
+                          received: acc.bytes,
+                        },
+                      })
+                      toolcalls[value.id] = updated as MessageV2.ToolPart
+                    } catch (e: any) {
+                      if (e?.code === "SQLITE_CONSTRAINT_FOREIGNKEY") break
+                      throw e
+                    }
                   }
                   break
                 }
