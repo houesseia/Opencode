@@ -69,7 +69,13 @@ export const Instance = {
         input.directory,
         boot({
           directory: input.directory,
-          init: input.init,
+          init: async () => {
+            const { Cache } = await import("@/cache")
+            if (await Cache.isEnabled()) {
+              await Cache.init()
+            }
+            await input.init?.()
+          },
         }),
       )
     }
