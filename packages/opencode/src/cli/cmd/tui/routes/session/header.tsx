@@ -66,6 +66,16 @@ export function Header() {
   const dimensions = useTerminalDimensions()
   const narrow = createMemo(() => dimensions().width < 80)
 
+  const siblings = createMemo(() => {
+    const parentID = session()?.parentID
+    if (!parentID) return []
+    return sync.data.session
+      .filter((x) => x.parentID === parentID)
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  })
+
+  const currentIndex = createMemo(() => siblings().findIndex((x) => x.id === session()?.id))
+
   return (
     <box flexShrink={0}>
       <box
@@ -85,6 +95,12 @@ export function Header() {
               <box flexDirection={narrow() ? "column" : "row"} justifyContent="space-between" gap={narrow() ? 1 : 0}>
                 <text fg={theme.text}>
                   <b>Subagent session</b>
+                  <Show when={currentIndex() >= 0}>
+                    {" "}
+                    <span style={{ fg: theme.textMuted }}>
+                      {currentIndex() + 1} / {siblings().length}
+                    </span>
+                  </Show>
                 </text>
                 <ContextInfo context={context} cost={cost} />
               </box>
