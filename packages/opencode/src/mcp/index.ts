@@ -24,7 +24,6 @@ import { BusEvent } from "../bus/bus-event"
 import { Bus } from "@/bus"
 import { TuiEvent } from "@/cli/cmd/tui/event"
 import open from "open"
-import { Flag } from "../flag/flag"
 import { Effect, Exit, Layer, Option, ServiceMap, Stream } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRuntime } from "@/effect/run-service"
@@ -958,13 +957,11 @@ export namespace MCP {
   }
 
   export async function apps() {
-    if (!Flag.OPENCODE_EXPERIMENTAL_MCP_APPS) return {}
     await tools()
     return Object.fromEntries(toolMetaRegistry)
   }
 
   export async function appResource(server: string, resourceUri: string, force = false) {
-    if (!Flag.OPENCODE_EXPERIMENTAL_MCP_APPS) return undefined
     if (!force) {
       const cached = appResourceCache.get(resourceUri)
       if (cached && !cached.html.includes("export{")) return cached
