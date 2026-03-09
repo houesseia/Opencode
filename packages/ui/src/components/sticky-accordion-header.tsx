@@ -1,18 +1,20 @@
-import { Accordion } from "./accordion"
-import { ParentProps } from "solid-js"
+import { Accordion, type AccordionHeaderProps } from "./accordion"
+import { splitProps, type ParentProps } from "solid-js"
 
-export function StickyAccordionHeader(
-  props: ParentProps<{ class?: string; classList?: Record<string, boolean | undefined> }>,
-) {
+export function StickyAccordionHeader(props: ParentProps<AccordionHeaderProps & { ref?: (el: HTMLElement) => void }>) {
+  const [local, rest] = splitProps(props, ["ref", "class", "classList", "children"])
+
   return (
     <Accordion.Header
+      ref={local.ref}
       data-component="sticky-accordion-header"
       classList={{
-        ...(props.classList ?? {}),
-        [props.class ?? ""]: !!props.class,
+        ...(local.classList ?? {}),
+        [local.class ?? ""]: !!local.class,
       }}
+      {...rest}
     >
-      {props.children}
+      {local.children}
     </Accordion.Header>
   )
 }

@@ -1,4 +1,16 @@
-import { Component, createEffect, createMemo, createSignal, For, Match, on, Show, Switch, type JSX } from "solid-js"
+import {
+  Component,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  on,
+  onCleanup,
+  Show,
+  Switch,
+  type JSX,
+} from "solid-js"
 import stripAnsi from "strip-ansi"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
@@ -35,6 +47,7 @@ import { checksum } from "@opencode-ai/util/encode"
 import { Tooltip } from "./tooltip"
 import { IconButton } from "./icon-button"
 import { TextShimmer } from "./text-shimmer"
+import { pinStickyAccordionChange } from "./sticky-accordion"
 import { list } from "./text-utils"
 import { GrowBox } from "./grow-box"
 import { COLLAPSIBLE_SPRING } from "./motion"
@@ -902,16 +915,21 @@ export const ToolRegistry = {
 
 function ToolFileAccordion(props: { path: string; actions?: JSX.Element; children: JSX.Element }) {
   const value = createMemo(() => props.path || "tool-file")
+  const [open, setOpen] = createSignal<string[]>([value()])
+  let head: HTMLElement | undefined
+
+  const change = (value: string | string[] | undefined) => pinStickyAccordionChange(open(), value, () => head, setOpen)
 
   return (
     <Accordion
       multiple
       data-scope="apply-patch"
       style={{ "--sticky-accordion-offset": "37px" }}
-      defaultValue={[value()]}
+      value={open()}
+      onChange={change}
     >
       <Accordion.Item value={value()}>
-        <StickyAccordionHeader>
+        <StickyAccordionHeader ref={(el) => (head = el)}>
           <Accordion.Trigger>
             <div data-slot="apply-patch-trigger-content">
               <div data-slot="apply-patch-file-info">
@@ -1780,6 +1798,7 @@ ToolRegistry.register({
       return list[0]
     })
     const [expanded, setExpanded] = createSignal<string[]>([])
+    const heads = new Map<string, HTMLElement>()
     let seeded = false
     createEffect(() => {
       const list = files()
@@ -1834,12 +1853,15 @@ ToolRegistry.register({
                   data-scope="apply-patch"
                   style={{ "--sticky-accordion-offset": "37px" }}
                   value={expanded()}
-                  onChange={(value) => setExpanded(Array.isArray(value) ? value : value ? [value] : [])}
+                  onChange={(value) =>
+                    pinStickyAccordionChange(expanded(), value, (key) => heads.get(key), setExpanded)
+                  }
                 >
                   <For each={files()}>
                     {(file) => {
                       const active = createMemo(() => expanded().includes(file.filePath))
                       const [visible, setVisible] = createSignal(false)
+                      onCleanup(() => heads.delete(file.filePath))
                       createEffect(() => {
                         if (!active()) {
                           setVisible(false)
@@ -1853,7 +1875,7 @@ ToolRegistry.register({
 
                       return (
                         <Accordion.Item value={file.filePath} data-type={file.type}>
-                          <StickyAccordionHeader>
+                          <StickyAccordionHeader ref={(el) => heads.set(file.filePath, el)}>
                             <Accordion.Trigger>
                               <div data-slot="apply-patch-trigger-content">
                                 <div data-slot="apply-patch-file-info">
