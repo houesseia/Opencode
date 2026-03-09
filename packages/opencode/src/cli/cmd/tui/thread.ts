@@ -14,6 +14,7 @@ import type { EventSource } from "./context/sdk"
 import { win32DisableProcessedInput, win32InstallCtrlCGuard } from "./win32"
 import { TuiConfig } from "@/config/tui"
 import { Instance } from "@/project/instance"
+import { getAuthorizationHeader } from "@/flag/auth"
 
 declare global {
   const OPENCODE_WORKER_PATH: string
@@ -25,6 +26,7 @@ function createWorkerFetch(client: RpcClient): typeof fetch {
   const fn = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const request = new Request(input, init)
     const body = request.body ? await request.text() : undefined
+
     const result = await client.call("fetch", {
       url: request.url,
       method: request.method,
@@ -182,7 +184,16 @@ export const TuiThreadCommand = cmd({
       const transport = external
         ? {
             url: (await client.call("server", network)).url,
-            fetch: undefined,
+            fetch: (() => {
+              const authHeader = getAuthorizationHeader()
+              if (!authHeader) return undefined
+
+              return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+                const request = new Request(input, init)
+                request.headers.set("Authorization", authHeader)
+                return fetch(request)
+              }) as typeof fetch
+            })(),
             events: undefined,
           }
         : {
