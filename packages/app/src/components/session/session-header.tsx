@@ -525,17 +525,19 @@ export function SessionHeader() {
                     class="rounded-xl [&_[data-slot=popover-close-button]]:hidden"
                     triggerAs={Button}
                     triggerProps={{
-                      variant: "ghost",
-                      class:
-                        "rounded-md h-[24px] px-3 border border-border-weak-base bg-surface-panel shadow-none data-[expanded]:bg-surface-base-active",
-                      classList: {
-                        "rounded-r-none": share.shareUrl() !== undefined,
-                        "border-r-0": share.shareUrl() !== undefined,
-                      },
+                      variant: "secondary",
+                      class: "rounded-sm w-[60px] h-[24px] hover:bg-surface-raised-base-hover",
+                      classList: { "rounded-r-none": shareUrl() !== undefined },
                       style: { scale: 1 },
                     }}
                     trigger={<span class="text-12-regular">{language.t("session.share.action.share")}</span>}
                   >
+                    <input
+                      type="text"
+                      autofocus
+                      style="position:absolute; left:-10000px; width:1px; height:1px; opacity:0;"
+                      aria-hidden="true"
+                    />
                     <div class="flex flex-col gap-2">
                       <Show
                         when={share.shareUrl()}
