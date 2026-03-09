@@ -135,11 +135,16 @@ export namespace ProviderTransform {
 
     if (typeof model.capabilities.interleaved === "object" && model.capabilities.interleaved.field) {
       const field = model.capabilities.interleaved.field
-      const thinking = options?.thinking as any
-      const isDeepSeekReasoningFormat = model.api.id.includes("deepseek") 
-        && (model.id.includes("reasoner") || thinking?.type === "enabled")
-      const lastUserIndex = isDeepSeekReasoningFormat ? msgs.findLastIndex((msg) => msg.role === "user") : -1
-
+      const isDeepSeek = model.providerID === "deepseek" || model.api.url?.includes("api.deepseek.com")
+      // Check if thinking mode is enabled for DeepSeek
+      const thinking = options.thinking as any
+      const isThinkingEnabled =
+        isDeepSeek &&
+        (model.capabilities.reasoning ||
+          model.api.id === "deepseek-reasoner" ||
+          model.id.includes("deepseek-reasoner") ||
+          (thinking && thinking.type === "enabled"))
+      const lastUserIndex = isThinkingEnabled ? msgs.findLastIndex((msg) => msg.role === "user") : -1
       return msgs.map((msg, index) => {
         if (msg.role === "assistant" && Array.isArray(msg.content)) {
           const reasoningParts = msg.content.filter((part: any) => part.type === "reasoning")
@@ -148,10 +153,9 @@ export namespace ProviderTransform {
           // Filter out reasoning parts from content
           const filteredContent = msg.content.filter((part: any) => part.type !== "reasoning")
 
-          const isDeepSeekReasoningChain = isDeepSeekReasoningFormat && index > lastUserIndex
-          
           // Include reasoning_content | reasoning_details directly on the message for all assistant messages
-          if ((reasoningText && !isDeepSeekReasoningChain) || isDeepSeekReasoningChain) {
+          const shouldIncludeReasoning = reasoningText || (isThinkingEnabled && index > lastUserIndex)
+          if (shouldIncludeReasoning) {
             return {
               ...msg,
               content: filteredContent,
