@@ -4788,7 +4788,7 @@ export type McpAppListData = {
     directory?: string
     workspace?: string
   }
-  url: "/mcp-app"
+  url: "/mcp/app"
 }
 
 export type McpAppListResponses = {
@@ -4812,7 +4812,7 @@ export type McpAppResourceData = {
     server: string
     force?: boolean
   }
-  url: "/mcp-app/resource"
+  url: "/mcp/app/resource"
 }
 
 export type McpAppResourceErrors = {
@@ -4846,7 +4846,7 @@ export type McpAppToolCallData = {
     directory?: string
     workspace?: string
   }
-  url: "/mcp-app/tool-call"
+  url: "/mcp/app/tool-call"
 }
 
 export type McpAppToolCallErrors = {
