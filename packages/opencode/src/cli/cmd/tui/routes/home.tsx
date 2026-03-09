@@ -14,6 +14,7 @@ import { usePromptRef } from "../context/prompt"
 import { Installation } from "@/installation"
 import { useKV } from "../context/kv"
 import { useCommandDialog } from "../component/dialog-command"
+import { decodeFileUrisInText } from "@opencode-ai/util/path"
 
 // TODO: what is the best way to do this?
 let once = false
@@ -79,10 +80,14 @@ export function Home() {
   onMount(() => {
     if (once) return
     if (route.initialPrompt) {
-      prompt.set(route.initialPrompt)
+      const next = {
+        ...route.initialPrompt,
+        input: decodeFileUrisInText(route.initialPrompt.input),
+      }
+      prompt.set(next)
       once = true
     } else if (args.prompt) {
-      prompt.set({ input: args.prompt, parts: [] })
+      prompt.set({ input: decodeFileUrisInText(args.prompt), parts: [] })
       once = true
       prompt.submit()
     }
