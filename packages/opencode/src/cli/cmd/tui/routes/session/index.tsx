@@ -184,7 +184,7 @@ export function Session() {
 
   createEffect(async () => {
     await sync.session
-      .sync(route.sessionID)
+      .sync(route.sessionID, route.directory)
       .then(() => {
         if (scroll) scroll.scrollBy(100_000)
       })
