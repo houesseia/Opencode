@@ -113,6 +113,7 @@ export namespace Provider {
   type CustomModelLoader = (sdk: any, modelID: string, options?: Record<string, any>) => Promise<any>
   type CustomLoader = (provider: Info) => Promise<{
     autoload: boolean
+    api?: string
     getModel?: CustomModelLoader
     options?: Record<string, any>
   }>
@@ -466,9 +467,9 @@ export namespace Provider {
       }
     },
     gitlab: async (input) => {
-      const instanceUrl = Env.get("GITLAB_INSTANCE_URL") || "https://gitlab.com"
-
       const auth = await Auth.get(input.id)
+      const url = (auth?.type === "api" && auth.url) || Env.get("GITLAB_INSTANCE_URL") || "https://gitlab.com"
+
       const apiKey = await (async () => {
         if (auth?.type === "oauth") return auth.access
         if (auth?.type === "api") return auth.key
@@ -486,8 +487,9 @@ export namespace Provider {
 
       return {
         autoload: !!apiKey,
+        api: url,
         options: {
-          instanceUrl,
+          instanceUrl: url,
           apiKey,
           aiGatewayHeaders,
           featureFlags: {
@@ -688,6 +690,7 @@ export namespace Provider {
     .object({
       id: z.string(),
       name: z.string(),
+      api: z.string().optional(),
       source: z.enum(["env", "config", "custom", "api"]),
       env: z.string().array(),
       key: z.string().optional(),
@@ -707,7 +710,7 @@ export namespace Provider {
       family: model.family,
       api: {
         id: model.id,
-        url: model.provider?.api ?? provider.api!,
+        url: model.provider?.api ?? provider.api ?? "",
         npm: model.provider?.npm ?? provider.npm ?? "@ai-sdk/openai-compatible",
       },
       status: model.status ?? "active",
@@ -771,6 +774,7 @@ export namespace Provider {
       id: provider.id,
       source: "custom",
       name: provider.name,
+      api: provider.api,
       env: provider.env ?? [],
       options: {},
       models: mapValues(provider.models, (model) => fromModelsDevModel(provider, model)),
@@ -995,7 +999,17 @@ export namespace Provider {
         if (result.getModel) modelLoaders[providerID] = result.getModel
         const opts = result.options ?? {}
         const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
+        if (result.api) patch.api = result.api
         mergeProvider(providerID, patch)
+      }
+    }
+
+    // backfill model api urls that were empty at database construction time
+    // because the provider-level url was only resolved by custom loaders above
+    for (const provider of Object.values(providers)) {
+      if (!provider.api) continue
+      for (const model of Object.values(provider.models)) {
+        if (!model.api.url) model.api.url = provider.api
       }
     }
 
