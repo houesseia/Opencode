@@ -460,6 +460,30 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
   }
 
+  const appendRestore = (value: string) => {
+    const text = value.trim()
+    if (!text) return
+    const all = prompt.current()
+    const parts = all.filter((part) => part.type !== "image")
+    const images = all.filter((part): part is ImageAttachmentPart => part.type === "image")
+    const existing = parts
+      .flatMap((p) => (p.type === "text" ? [p.content] : []))
+      .join("")
+      .trim()
+    const combined = existing ? text + "\n" + existing : text
+    const next = [
+      {
+        type: "text" as const,
+        content: combined,
+        start: 0,
+        end: combined.length,
+      },
+    ]
+    prompt.set([...next, ...images], promptLength([...next, ...images]))
+    closePopover()
+    queueScroll()
+  }
+
   const currentCursor = () => {
     const selection = window.getSelection()
     if (!selection || selection.rangeCount === 0 || !editorRef.contains(selection.anchorNode)) return null
@@ -489,6 +513,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     closePopover()
     setComposing(false)
   }
+
+  createEffect(() => {
+    const unsub = sdk.event.on("tui.prompt.append", (evt) => {
+      if (evt.properties.sessionID && evt.properties.sessionID !== params.id) return
+      appendRestore(evt.properties.text)
+    })
+    onCleanup(unsub)
+  })
 
   const agentList = createMemo(() =>
     sync.data.agent
