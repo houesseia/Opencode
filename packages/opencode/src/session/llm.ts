@@ -66,6 +66,15 @@ export namespace LLM {
     const isCodex = provider.id === "openai" && auth?.type === "oauth"
 
     const system = []
+
+    // Get MCP server instructions - handle errors gracefully
+    let mcpInstructions: string[] = []
+    try {
+      mcpInstructions = await SystemPrompt.mcpInstructions()
+    } catch (error) {
+      // Silently ignore MCP instruction errors to avoid breaking the system
+    }
+
     system.push(
       [
         // use agent prompt otherwise provider prompt
@@ -75,6 +84,8 @@ export namespace LLM {
         ...input.system,
         // any custom prompt from last user message
         ...(input.user.system ? [input.user.system] : []),
+        // Include MCP server instructions
+        ...mcpInstructions,
       ]
         .filter((x) => x)
         .join("\n"),

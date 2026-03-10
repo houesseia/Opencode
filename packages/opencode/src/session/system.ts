@@ -13,6 +13,7 @@ import type { Provider } from "@/provider/provider"
 import type { Agent } from "@/agent/agent"
 import { PermissionNext } from "@/permission"
 import { Skill } from "@/skill"
+import { MCP } from "../mcp"
 
 export namespace SystemPrompt {
   export function instructions() {
@@ -68,5 +69,22 @@ export namespace SystemPrompt {
       // version of them here and a less verbose version in tool description, rather than vice versa.
       Skill.fmt(list, { verbose: true }),
     ].join("\n")
+  }
+
+  export async function mcpInstructions(): Promise<string[]> {
+    const status = await MCP.status()
+    const serverInstructions = await MCP.serverInstructions()
+    const instructions: string[] = []
+
+    for (const [serverName, serverStatus] of Object.entries(status)) {
+      if (serverStatus.status === "connected" && serverInstructions[serverName]) {
+        const instructionText = serverInstructions[serverName]
+        if (instructionText?.trim()) {
+          instructions.push(`<mcp-server name="${serverName}"><![CDATA[\n${instructionText}\n]]></mcp-server>`)
+        }
+      }
+    }
+
+    return instructions
   }
 }
