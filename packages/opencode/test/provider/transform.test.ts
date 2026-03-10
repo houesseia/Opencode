@@ -843,6 +843,209 @@ describe("ProviderTransform.message - DeepSeek reasoning content", () => {
     ])
     expect(result[0].providerOptions?.openaiCompatible?.reasoning_content).toBeUndefined()
   })
+
+  test("DeepSeek reasoning chain after last user message", () => {
+    const msgs = [
+      { role: "user", content: [{ type: "text", text: "First question" }] },
+      { 
+        role: "assistant", 
+        content: [
+          { type: "reasoning", text: "Thinking about first question" },
+          { type: "text", text: "First answer" }
+        ] 
+      },
+      { role: "user", content: [{ type: "text", text: "Second question" }] },
+      { 
+        role: "assistant", 
+        content: [
+          { type: "reasoning", text: "Chain reasoning after last user" },
+          { type: "text", text: "Second answer" }
+        ] 
+      },
+    ] as any[]
+
+    const result = ProviderTransform.message(
+      msgs,
+      {
+        id: "deepseek/deepseek-reasoner",
+        providerID: "deepseek",
+        api: {
+          id: "deepseek-reasoner",
+          url: "https://api.deepseek.com",
+          npm: "@ai-sdk/openai-compatible",
+        },
+        name: "DeepSeek Reasoner",
+        capabilities: {
+          temperature: true,
+          reasoning: true,
+          attachment: false,
+          toolcall: true,
+          input: { text: true, audio: false, image: false, video: false, pdf: false },
+          output: { text: true, audio: false, image: false, video: false, pdf: false },
+          interleaved: {
+            field: "reasoning_content",
+          },
+        },
+        cost: { input: 0.001, output: 0.002, cache: { read: 0.0001, write: 0.0002 } },
+        limit: { context: 128000, output: 8192 },
+        status: "active",
+        options: {},
+        headers: {},
+        release_date: "2023-04-01",
+      },
+      {},
+    )
+
+    // First assistant message (before last user) should have reasoning_content
+    expect(result[1].providerOptions?.openaiCompatible?.reasoning_content).toBe("Thinking about first question")
+    expect(result[1].content).toEqual([{ type: "text", text: "First answer" }])
+    
+    // Second assistant message (after last user) should also have reasoning_content (chain)
+    expect(result[3].providerOptions?.openaiCompatible?.reasoning_content).toBe("Chain reasoning after last user")
+    expect(result[3].content).toEqual([{ type: "text", text: "Second answer" }])
+  })
+
+  test("DeepSeek with thinking options enabled", () => {
+    const msgs = [
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "Thinking with options enabled" },
+          { type: "text", text: "Answer" },
+        ],
+      },
+    ] as any[]
+
+    const result = ProviderTransform.message(
+      msgs,
+      {
+        id: "deepseek/deepseek-chat",
+        providerID: "deepseek",
+        api: {
+          id: "deepseek-chat",
+          url: "https://api.deepseek.com",
+          npm: "@ai-sdk/openai-compatible",
+        },
+        name: "DeepSeek Chat",
+        capabilities: {
+          temperature: true,
+          reasoning: true,
+          attachment: false,
+          toolcall: true,
+          input: { text: true, audio: false, image: false, video: false, pdf: false },
+          output: { text: true, audio: false, image: false, video: false, pdf: false },
+          interleaved: {
+            field: "reasoning_content",
+          },
+        },
+        cost: { input: 0.001, output: 0.002, cache: { read: 0.0001, write: 0.0002 } },
+        limit: { context: 128000, output: 8192 },
+        status: "active",
+        options: {},
+        headers: {},
+        release_date: "2023-04-01",
+      },
+      { thinking: { type: "enabled" } },
+    )
+
+    expect(result[0].providerOptions?.openaiCompatible?.reasoning_content).toBe("Thinking with options enabled")
+    expect(result[0].content).toEqual([{ type: "text", text: "Answer" }])
+  })
+
+  test("DeepSeek with empty reasoning text", () => {
+    const msgs = [
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "" },
+          { type: "text", text: "Answer without reasoning" },
+        ],
+      },
+    ] as any[]
+
+    const result = ProviderTransform.message(
+      msgs,
+      {
+        id: "deepseek/deepseek-reasoner",
+        providerID: "deepseek",
+        api: {
+          id: "deepseek-reasoner",
+          url: "https://api.deepseek.com",
+          npm: "@ai-sdk/openai-compatible",
+        },
+        name: "DeepSeek Reasoner",
+        capabilities: {
+          temperature: true,
+          reasoning: true,
+          attachment: false,
+          toolcall: true,
+          input: { text: true, audio: false, image: false, video: false, pdf: false },
+          output: { text: true, audio: false, image: false, video: false, pdf: false },
+          interleaved: {
+            field: "reasoning_content",
+          },
+        },
+        cost: { input: 0.001, output: 0.002, cache: { read: 0.0001, write: 0.0002 } },
+        limit: { context: 128000, output: 8192 },
+        status: "active",
+        options: {},
+        headers: {},
+        release_date: "2023-04-01",
+      },
+      {},
+    )
+
+    expect(result[0].providerOptions?.openaiCompatible?.reasoning_content).toBe("")
+    expect(result[0].content).toEqual([{ type: "text", text: "Answer without reasoning" }])
+  })
+
+  test("DeepSeek non-reasoner model without thinking options", () => {
+    const msgs = [
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "Should not be processed" },
+          { type: "text", text: "Answer" },
+        ],
+      },
+    ] as any[]
+
+    const result = ProviderTransform.message(
+      msgs,
+      {
+        id: "deepseek/deepseek-chat",
+        providerID: "deepseek",
+        api: {
+          id: "deepseek-chat",
+          url: "https://api.deepseek.com",
+          npm: "@ai-sdk/openai-compatible",
+        },
+        name: "DeepSeek Chat",
+        capabilities: {
+          temperature: true,
+          reasoning: false,
+          attachment: false,
+          toolcall: true,
+          input: { text: true, audio: false, image: false, video: false, pdf: false },
+          output: { text: true, audio: false, image: false, video: false, pdf: false },
+          interleaved: false,
+        },
+        cost: { input: 0.001, output: 0.002, cache: { read: 0.0001, write: 0.0002 } },
+        limit: { context: 128000, output: 8192 },
+        status: "active",
+        options: {},
+        headers: {},
+        release_date: "2023-04-01",
+      },
+      {},
+    )
+
+    expect(result[0].content).toEqual([
+      { type: "reasoning", text: "Should not be processed" },
+      { type: "text", text: "Answer" },
+    ])
+    expect(result[0].providerOptions?.openaiCompatible?.reasoning_content).toBeUndefined()
+  })
 })
 
 describe("ProviderTransform.message - empty image handling", () => {

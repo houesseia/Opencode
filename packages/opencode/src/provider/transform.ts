@@ -135,7 +135,12 @@ export namespace ProviderTransform {
 
     if (typeof model.capabilities.interleaved === "object" && model.capabilities.interleaved.field) {
       const field = model.capabilities.interleaved.field
-      return msgs.map((msg) => {
+      const thinking = options?.thinking as any
+      const isDeepSeekReasoningFormat = model.api.id.includes("deepseek") 
+        && (model.id.includes("reasoner") || thinking?.type === "enabled")
+      const lastUserIndex = isDeepSeekReasoningFormat ? msgs.findLastIndex((msg) => msg.role === "user") : -1
+
+      return msgs.map((msg, index) => {
         if (msg.role === "assistant" && Array.isArray(msg.content)) {
           const reasoningParts = msg.content.filter((part: any) => part.type === "reasoning")
           const reasoningText = reasoningParts.map((part: any) => part.text).join("")
@@ -143,8 +148,10 @@ export namespace ProviderTransform {
           // Filter out reasoning parts from content
           const filteredContent = msg.content.filter((part: any) => part.type !== "reasoning")
 
+          const isDeepSeekReasoningChain = isDeepSeekReasoningFormat && index > lastUserIndex
+          
           // Include reasoning_content | reasoning_details directly on the message for all assistant messages
-          if (reasoningText) {
+          if ((reasoningText && !isDeepSeekReasoningChain) || isDeepSeekReasoningChain) {
             return {
               ...msg,
               content: filteredContent,
@@ -152,7 +159,7 @@ export namespace ProviderTransform {
                 ...msg.providerOptions,
                 openaiCompatible: {
                   ...(msg.providerOptions as any)?.openaiCompatible,
-                  [field]: reasoningText,
+                  [field]: reasoningText || "",
                 },
               },
             }
