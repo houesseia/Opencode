@@ -12,7 +12,7 @@ import { Installation } from "../installation"
 
 import { Database, NotFoundError, eq, and, or, gte, isNull, desc, like, inArray, lt } from "../storage/db"
 import type { SQL } from "../storage/db"
-import { SessionTable, MessageTable, PartTable } from "./session.sql"
+import { SessionTable } from "./session.sql"
 import { ProjectTable } from "../project/project.sql"
 import { Storage } from "@/storage/storage"
 import { Log } from "../util/log"
@@ -29,9 +29,11 @@ import { PermissionNext } from "@/permission/next"
 import { Global } from "@/global"
 import type { LanguageModelV2Usage } from "@ai-sdk/provider"
 import { iife } from "@/util/iife"
+import { SqliteSessionStore } from "./store.sqlite"
 
 export namespace Session {
   const log = Log.create({ service: "session" })
+  const store = SqliteSessionStore
 
   const parentTitlePrefix = "New session - "
   const childTitlePrefix = "Child session - "
@@ -683,22 +685,19 @@ export namespace Session {
   export const updateMessage = fn(MessageV2.Info, async (msg) => {
     const time_created = msg.time.created
     const { id, sessionID, ...data } = msg
-    Database.use((db) => {
-      db.insert(MessageTable)
-        .values({
-          id,
-          session_id: sessionID,
-          time_created,
-          data,
-        })
-        .onConflictDoUpdate({ target: MessageTable.id, set: { data } })
-        .run()
-      Database.effect(() =>
-        Bus.publish(MessageV2.Event.Updated, {
-          info: msg,
-        }),
-      )
+    await store.use((tx) => {
+      return tx.message_upsert({
+        id,
+        session_id: sessionID,
+        time_created,
+        data,
+      })
     })
+    await store.effect(() =>
+      Bus.publish(MessageV2.Event.Updated, {
+        info: msg,
+      }),
+    )
     return msg
   })
 
@@ -709,17 +708,15 @@ export namespace Session {
     }),
     async (input) => {
       // CASCADE delete handles parts automatically
-      Database.use((db) => {
-        db.delete(MessageTable)
-          .where(and(eq(MessageTable.id, input.messageID), eq(MessageTable.session_id, input.sessionID)))
-          .run()
-        Database.effect(() =>
-          Bus.publish(MessageV2.Event.Removed, {
-            sessionID: input.sessionID,
-            messageID: input.messageID,
-          }),
-        )
+      await store.use((tx) => {
+        return tx.message_delete(input.sessionID, input.messageID)
       })
+      await store.effect(() =>
+        Bus.publish(MessageV2.Event.Removed, {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+        }),
+      )
       return input.messageID
     },
   )
@@ -731,18 +728,16 @@ export namespace Session {
       partID: Identifier.schema("part"),
     }),
     async (input) => {
-      Database.use((db) => {
-        db.delete(PartTable)
-          .where(and(eq(PartTable.id, input.partID), eq(PartTable.session_id, input.sessionID)))
-          .run()
-        Database.effect(() =>
-          Bus.publish(MessageV2.Event.PartRemoved, {
-            sessionID: input.sessionID,
-            messageID: input.messageID,
-            partID: input.partID,
-          }),
-        )
+      await store.use((tx) => {
+        return tx.part_delete(input.sessionID, input.partID)
       })
+      await store.effect(() =>
+        Bus.publish(MessageV2.Event.PartRemoved, {
+          sessionID: input.sessionID,
+          messageID: input.messageID,
+          partID: input.partID,
+        }),
+      )
       return input.partID
     },
   )
@@ -752,23 +747,20 @@ export namespace Session {
   export const updatePart = fn(UpdatePartInput, async (part) => {
     const { id, messageID, sessionID, ...data } = part
     const time = Date.now()
-    Database.use((db) => {
-      db.insert(PartTable)
-        .values({
-          id,
-          message_id: messageID,
-          session_id: sessionID,
-          time_created: time,
-          data,
-        })
-        .onConflictDoUpdate({ target: PartTable.id, set: { data } })
-        .run()
-      Database.effect(() =>
-        Bus.publish(MessageV2.Event.PartUpdated, {
-          part: structuredClone(part),
-        }),
-      )
+    await store.use((tx) => {
+      return tx.part_upsert({
+        id,
+        message_id: messageID,
+        session_id: sessionID,
+        time_created: time,
+        data,
+      })
     })
+    await store.effect(() =>
+      Bus.publish(MessageV2.Event.PartUpdated, {
+        part: structuredClone(part),
+      }),
+    )
     return part
   })
 
@@ -888,3 +880,19 @@ export namespace Session {
     },
   )
 }
+
+export { SqliteSessionStore } from "./store.sqlite"
+export type {
+  SessionStore,
+  SessionStoreTx,
+  SessionRow,
+  SessionInput,
+  MessageRow,
+  MessageInput,
+  PartRow,
+  PartInput,
+  TodoRow,
+  TodoInput,
+  PermissionRow,
+  PermissionInput,
+} from "./store"
