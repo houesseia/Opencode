@@ -108,27 +108,48 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     }),
   ])
 
-  const fileCommands = createMemo(() => [
-    fileCommand({
-      id: "file.open",
-      title: language.t("command.file.open"),
-      description: language.t("palette.search.placeholder"),
-      keybind: "mod+p",
-      slash: "open",
-      onSelect: () => dialog.show(() => <DialogSelectFile onOpenFile={showAllFiles} />),
-    }),
-    fileCommand({
-      id: "tab.close",
-      title: language.t("command.tab.close"),
-      keybind: "mod+w",
-      disabled: !tabs().active(),
-      onSelect: () => {
-        const active = tabs().active()
-        if (!active) return
-        tabs().close(active)
-      },
-    }),
-  ])
+  const fileCommands = createMemo(() => {
+    const commands: CommandOption[] = [
+      fileCommand({
+        id: "file.open",
+        title: input.language.t("command.file.open"),
+        description: input.language.t("palette.search.placeholder"),
+        keybind: "mod+p",
+        slash: "open",
+        onSelect: () => input.dialog.show(() => <DialogSelectFile onOpenFile={input.showAllFiles} />),
+      }),
+      fileCommand({
+        id: "tab.close",
+        title: input.language.t("command.tab.close"),
+        keybind: "mod+w",
+        disabled: !input.tabs().active(),
+        onSelect: () => {
+          const active = input.tabs().active()
+          if (!active) return
+          input.tabs().close(active)
+        },
+      }),
+    ]
+    if (input.tabs().all().length > 1) {
+      commands.push(
+        fileCommand({
+          id: "tab.closeOthers",
+          title: input.language.t("command.tab.closeOthers"),
+          keybind: "mod+shift+w",
+          disabled: !input.tabs().active(),
+          onSelect: () => {
+            const active = input.tabs().active()
+            if (!active) return
+            const all = input.tabs().all()
+            all.forEach((tab) => {
+              if (tab !== active) input.tabs().close(tab)
+            })
+          },
+        }),
+      )
+    }
+    return commands
+  })
 
   const contextCommands = createMemo(() => [
     contextCommand({
