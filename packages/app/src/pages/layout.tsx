@@ -642,13 +642,14 @@ export default function Layout(props: ParentProps) {
 
   const currentSessions = createMemo(() => {
     const now = Date.now()
+    const dynamic = server.dynamicSort.enabled()
     const dirs = visibleSessionDirs()
     if (dirs.length === 0) return [] as Session[]
 
     const result: Session[] = []
     for (const dir of dirs) {
       const [dirStore] = globalSync.child(dir, { bootstrap: true })
-      const dirSessions = sortedRootSessions(dirStore, now)
+      const dirSessions = sortedRootSessions(dirStore, now, dynamic)
       result.push(...dirSessions)
     }
     return result
@@ -1988,6 +1989,21 @@ export default function Layout(props: ParentProps) {
                       <DropdownMenu.Content class="mt-1">
                         <DropdownMenu.Item onSelect={() => showEditProjectDialog(p())}>
                           <DropdownMenu.ItemLabel>{language.t("common.edit")}</DropdownMenu.ItemLabel>
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item
+                          data-action="project-pin-toggle"
+                          data-project={base64Encode(p.worktree)}
+                          onSelect={() => {
+                            server.projects.isPinned(p.worktree)
+                              ? server.projects.unpin(p.worktree)
+                              : server.projects.pin(p.worktree)
+                          }}
+                        >
+                          <DropdownMenu.ItemLabel>
+                            {server.projects.isPinned(p.worktree)
+                              ? language.t("sidebar.project.unpin")
+                              : language.t("sidebar.project.pin")}
+                          </DropdownMenu.ItemLabel>
                         </DropdownMenu.Item>
                         <DropdownMenu.Item
                           data-action="project-workspaces-toggle"
