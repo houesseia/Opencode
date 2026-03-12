@@ -14,6 +14,7 @@ import vesperThemeJson from "./themes/vesper.json"
 import carbonfoxThemeJson from "./themes/carbonfox.json"
 import gruvboxThemeJson from "./themes/gruvbox.json"
 import auraThemeJson from "./themes/aura.json"
+import kanagawaThemeJson from "./themes/kanagawa.json"
 
 export const oc2Theme = oc2ThemeJson as DesktopTheme
 export const tokyonightTheme = tokyoThemeJson as DesktopTheme
@@ -30,6 +31,7 @@ export const vesperTheme = vesperThemeJson as DesktopTheme
 export const carbonfoxTheme = carbonfoxThemeJson as DesktopTheme
 export const gruvboxTheme = gruvboxThemeJson as DesktopTheme
 export const auraTheme = auraThemeJson as DesktopTheme
+export const kanagawaTheme = kanagawaThemeJson as DesktopTheme
 
 export const DEFAULT_THEMES: Record<string, DesktopTheme> = {
   "oc-2": oc2Theme,
@@ -39,6 +41,7 @@ export const DEFAULT_THEMES: Record<string, DesktopTheme> = {
   catppuccin: catppuccinTheme,
   dracula: draculaTheme,
   gruvbox: gruvboxTheme,
+  kanagawa: kanagawaTheme,
   monokai: monokaiTheme,
   nightowl: nightowlTheme,
   nord: nordTheme,
