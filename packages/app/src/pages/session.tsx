@@ -46,6 +46,7 @@ import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { same } from "@/utils/same"
 import { formatServerError } from "@/utils/server-errors"
+import { sortMessages } from "@opencode-ai/util/message"
 
 const emptyUserMessages: UserMessage[] = []
 
