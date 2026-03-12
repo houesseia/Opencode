@@ -115,6 +115,21 @@ export function TerminalPanel() {
     ),
   )
 
+  createEffect(
+    on(
+      () => opened(),
+      (isOpen, wasOpen) => {
+        if (!isDesktop() || !isOpen || wasOpen !== false) return
+        const activeId = terminal.active()
+        if (!activeId) return
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur()
+        }
+        setTimeout(() => focusTerminalById(activeId), 0)
+      },
+    ),
+  )
+
   createEffect(() => {
     if (opened()) return
     const active = document.activeElement
