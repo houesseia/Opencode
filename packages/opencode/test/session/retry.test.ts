@@ -109,6 +109,11 @@ describe("session.retry.retryable", () => {
     expect(result).toBeUndefined()
   })
 
+  test("retries invalid tool-call diff stream errors", () => {
+    const error = wrap("Invalid diff: now finding less tool calls!")
+    expect(SessionRetry.retryable(error)).toBe("Provider returned invalid tool call diff")
+  })
+
   test("returns undefined for non-json message", () => {
     const error = wrap("not-json")
     expect(SessionRetry.retryable(error)).toBeUndefined()
@@ -171,6 +176,20 @@ describe("session.message-v2.fromError", () => {
     const retryable = SessionRetry.retryable(error)
     expect(retryable).toBeDefined()
     expect(retryable).toBe("Connection reset by server")
+  })
+
+  test("converts ECONNREFUSED socket error to retryable APIError", () => {
+    const error = Object.assign(new Error("ConnectionRefused: Unable to connect. Is the computer able to access the url?"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+    })
+
+    const result = MessageV2.fromError(error, { providerID: "test" }) as MessageV2.APIError
+
+    expect(MessageV2.APIError.isInstance(result)).toBe(true)
+    expect(result.data.isRetryable).toBe(true)
+    expect(result.data.message).toBe("Unable to connect to provider")
+    expect(result.data.metadata?.code).toBe("ECONNREFUSED")
   })
 
   test("marks OpenAI 404 status codes as retryable", () => {
