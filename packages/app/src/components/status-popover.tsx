@@ -83,7 +83,13 @@ const useServerHealth = (servers: Accessor<ServerConnection.Any[]>, fetcher: typ
 }
 
 const useDefaultServerKey = (
-  get: (() => string | Promise<string | null | undefined> | null | undefined) | undefined,
+  get:
+    | (() =>
+        | import("@/context/platform").DefaultServerConfig
+        | Promise<import("@/context/platform").DefaultServerConfig | null | undefined>
+        | null
+        | undefined)
+    | undefined,
 ) => {
   const [url, setUrl] = createSignal<string | undefined>()
   const [tick, setTick] = createSignal(0)
@@ -103,7 +109,7 @@ const useDefaultServerKey = (
     if (result instanceof Promise) {
       void result.then((next) => {
         if (dead) return
-        setUrl(next ? normalizeServerUrl(next) : undefined)
+        setUrl(next?.url ? normalizeServerUrl(next.url) : undefined)
       })
       onCleanup(() => {
         dead = true
@@ -111,7 +117,7 @@ const useDefaultServerKey = (
       return
     }
 
-    setUrl(normalizeServerUrl(result))
+    setUrl(normalizeServerUrl(result.url))
     onCleanup(() => {
       dead = true
     })

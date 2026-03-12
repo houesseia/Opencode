@@ -50,8 +50,25 @@ const setStorage = (key: string, value: string | null) => {
   }
 }
 
-const readDefaultServerUrl = () => getStorage(DEFAULT_SERVER_URL_KEY)
-const writeDefaultServerUrl = (url: string | null) => setStorage(DEFAULT_SERVER_URL_KEY, url)
+const readDefaultServerUrl = () => {
+  const value = getStorage(DEFAULT_SERVER_URL_KEY)
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(value)
+    if (typeof parsed === "object" && parsed && "url" in parsed) {
+      return parsed as import("@/context/platform").DefaultServerConfig
+    }
+  } catch {}
+  return { url: value }
+}
+
+const writeDefaultServerUrl = (config: import("@/context/platform").DefaultServerConfig | null) => {
+  if (!config) {
+    setStorage(DEFAULT_SERVER_URL_KEY, null)
+    return
+  }
+  setStorage(DEFAULT_SERVER_URL_KEY, JSON.stringify(config))
+}
 
 const notify: Platform["notify"] = async (title, description, href) => {
   if (!("Notification" in window)) return
@@ -110,9 +127,9 @@ const platform: Platform = {
   setDefaultServerUrl: writeDefaultServerUrl,
 }
 
-const defaultUrl = iife(() => {
+const defaultUrl: string = iife(() => {
   const lsDefault = readDefaultServerUrl()
-  if (lsDefault) return lsDefault
+  if (lsDefault) return lsDefault.url
   if (location.hostname.includes("opencode.ai")) return "http://localhost:4096"
   if (import.meta.env.DEV)
     return `http://${import.meta.env.VITE_OPENCODE_SERVER_HOST ?? "localhost"}:${import.meta.env.VITE_OPENCODE_SERVER_PORT ?? "4096"}`
