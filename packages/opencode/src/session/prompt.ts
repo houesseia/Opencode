@@ -47,6 +47,7 @@ import { LLM } from "./llm"
 import { iife } from "@/util/iife"
 import { Shell } from "@/shell/shell"
 import { Truncate } from "@/tool/truncation"
+import type { JSONSchema7 } from "@ai-sdk/provider"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -752,6 +753,42 @@ export namespace SessionPrompt {
     using _ = log.time("resolveTools")
     const tools: Record<string, AITool> = {}
 
+    // Check if this is an openai-compatible provider (e.g., Ollama)
+    const isOpenAICompatible = input.model.api.npm === "@ai-sdk/openai-compatible"
+
+    /**
+     * Strip 'description' from required arrays in tool schemas.
+     * Ollama and other local LLMs often omit the description field when calling tools,
+     * but the AI SDK validates that all required fields are present, which causes
+     * repairToolCall to fire and rename the tool to 'invalid'.
+     */
+    function stripDescriptionFromRequired(schema: JSONSchema7): JSONSchema7 {
+      if (!isOpenAICompatible) return schema
+
+      const result = { ...schema }
+      if (result.required?.includes("description")) {
+        const filtered = result.required.filter((r) => r !== "description")
+        if (filtered.length === 0) delete result.required
+        else result.required = filtered
+      }
+      // Recursively process nested schemas (properties, items, etc.)
+      if (result.properties) {
+        result.properties = Object.fromEntries(
+          Object.entries(result.properties).map(([key, value]) => [
+            key,
+            typeof value === "object" ? stripDescriptionFromRequired(value) : value,
+          ]),
+        )
+      }
+      if (result.items && !Array.isArray(result.items) && typeof result.items === "object") {
+        result.items = stripDescriptionFromRequired(result.items)
+      }
+      if (result.additionalProperties && typeof result.additionalProperties === "object") {
+        result.additionalProperties = stripDescriptionFromRequired(result.additionalProperties)
+      }
+      return result
+    }
+
     const context = (args: any, options: ToolCallOptions): Tool.Context => ({
       sessionID: input.session.id,
       abort: options.abortSignal!,
@@ -791,7 +828,8 @@ export namespace SessionPrompt {
       { modelID: ModelID.make(input.model.api.id), providerID: input.model.providerID },
       input.agent,
     )) {
-      const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
+      let schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
+      schema = stripDescriptionFromRequired(schema)
       tools[item.id] = tool({
         id: item.id as any,
         description: item.description,
@@ -838,7 +876,8 @@ export namespace SessionPrompt {
       const execute = item.execute
       if (!execute) continue
 
-      const transformed = ProviderTransform.schema(input.model, asSchema(item.inputSchema).jsonSchema)
+      let transformed = ProviderTransform.schema(input.model, asSchema(item.inputSchema).jsonSchema)
+      transformed = stripDescriptionFromRequired(transformed)
       item.inputSchema = jsonSchema(transformed)
       // Wrap execute to add plugin hooks and format output
       item.execute = async (args, opts) => {
