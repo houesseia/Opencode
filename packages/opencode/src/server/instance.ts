@@ -257,6 +257,55 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, app: Hono = new Hono()
         return c.json(await LSP.status())
       },
     )
+    .post(
+      "/lsp/killall",
+      describeRoute({
+        summary: "Kill all LSP servers",
+        description: "Kill all running LSP server instances.",
+        operationId: "lsp.killAll",
+        responses: {
+          200: {
+            description: "Whether any LSP server instances were killed",
+            content: {
+              "application/json": {
+                schema: resolver(z.boolean()),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => {
+        return c.json(await LSP.killAll())
+      },
+    )
+    .post(
+      "/lsp/:name/kill",
+      describeRoute({
+        summary: "Kill LSP server",
+        description: "Kill all running instances of a specific LSP server.",
+        operationId: "lsp.kill",
+        responses: {
+          200: {
+            description: "Whether any LSP server instances were killed",
+            content: {
+              "application/json": {
+                schema: resolver(z.boolean()),
+              },
+            },
+          },
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          name: z.string().meta({ description: "LSP server name" }),
+        }),
+      ),
+      async (c) => {
+        const { name } = c.req.valid("param")
+        return c.json(await LSP.kill(name))
+      },
+    )
     .get(
       "/formatter",
       describeRoute({
