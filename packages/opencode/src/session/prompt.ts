@@ -47,6 +47,7 @@ import { LLM } from "./llm"
 import { iife } from "@/util/iife"
 import { Shell } from "@/shell/shell"
 import { Truncate } from "@/tool/truncation"
+import { stale, reap } from "@/tool/bash"
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -264,6 +265,11 @@ export namespace SessionPrompt {
       return
     }
     match.abort.abort()
+    // Reject any pending callbacks to prevent promise/closure leaks
+    for (const cb of match.callbacks) {
+      cb.reject(new Error("Session cancelled"))
+    }
+    match.callbacks.length = 0
     delete s[sessionID]
     SessionStatus.set(sessionID, { type: "idle" })
     return
@@ -285,6 +291,13 @@ export namespace SessionPrompt {
     }
 
     using _ = defer(() => cancel(sessionID))
+
+    const watchdog = setInterval(() => {
+      for (const id of stale()) {
+        reap(id)
+      }
+    }, 5000)
+    using _watchdog = defer(() => clearInterval(watchdog))
 
     // Structured output state
     // Note: On session resumption, state is reset but outputFormat is preserved

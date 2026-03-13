@@ -518,16 +518,33 @@ export namespace Server {
           c.header("X-Accel-Buffering", "no")
           c.header("X-Content-Type-Options", "nosniff")
           return streamSSE(c, async (stream) => {
-            stream.writeSSE({
-              data: JSON.stringify({
-                type: "server.connected",
-                properties: {},
-              }),
-            })
+            let done = false
+            let resolveStream: (() => void) | undefined
+
+            const cleanup = () => {
+              if (done) return
+              done = true
+              clearInterval(heartbeat)
+              unsub()
+              resolveStream?.()
+              log.info("event disconnected")
+            }
+
+            const writeSSE = async (data: string) => {
+              try {
+                await stream.writeSSE({ data })
+              } catch {
+                cleanup()
+              }
+            }
+
+            await writeSSE(JSON.stringify({
+              type: "server.connected",
+              properties: {},
+            }))
+
             const unsub = Bus.subscribeAll(async (event) => {
-              await stream.writeSSE({
-                data: JSON.stringify(event),
-              })
+              await writeSSE(JSON.stringify(event))
               if (event.type === Bus.InstanceDisposed.type) {
                 stream.close()
               }
@@ -535,21 +552,15 @@ export namespace Server {
 
             // Send heartbeat every 10s to prevent stalled proxy streams.
             const heartbeat = setInterval(() => {
-              stream.writeSSE({
-                data: JSON.stringify({
-                  type: "server.heartbeat",
-                  properties: {},
-                }),
-              })
+              void writeSSE(JSON.stringify({
+                type: "server.heartbeat",
+                properties: {},
+              }))
             }, 10_000)
 
             await new Promise<void>((resolve) => {
-              stream.onAbort(() => {
-                clearInterval(heartbeat)
-                unsub()
-                resolve()
-                log.info("event disconnected")
-              })
+              resolveStream = resolve
+              stream.onAbort(cleanup)
             })
           })
         },
