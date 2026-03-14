@@ -282,4 +282,21 @@ export namespace PermissionNext {
     const s = await state()
     return Array.from(s.pending.values(), (x) => x.info)
   }
+
+  export const grant = fn(
+    z.object({
+      permission: z.string(),
+      patterns: z.string().array(),
+    }),
+    async (input) => {
+      const s = await state()
+      for (const pattern of input.patterns) {
+        s.approved.push({
+          permission: input.permission,
+          pattern,
+          action: "allow",
+        })
+      }
+    },
+  )
 }
