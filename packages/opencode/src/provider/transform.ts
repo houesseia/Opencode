@@ -1020,4 +1020,6 @@ export namespace ProviderTransform {
 
     return schema as JSONSchema7
   }
+
+  // DeepSeek thinking mode fix: ensures empty reasoning_content for assistant messages after last user message
 }
