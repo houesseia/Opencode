@@ -65,6 +65,7 @@ export namespace ToolRegistry {
   function fromPlugin(id: string, def: ToolDefinition): Tool.Info {
     return {
       id,
+      providers: def.providers,
       init: async (initCtx) => ({
         parameters: z.object(def.args),
         description: def.description,
@@ -136,9 +137,22 @@ export namespace ToolRegistry {
     },
     agent?: Agent.Info,
   ) {
-    const tools = await all()
+    const allTools = await all()
+
+    // dedup by id (last wins) so filtered-out plugin overrides fall back to built-ins
+    const filtered = allTools.filter((t) => {
+      if (t.providers?.length && !t.providers.includes(model.providerID)) {
+        return false
+      }
+      return true
+    })
+    const deduped = new Map<string, Tool.Info>()
+    for (const t of filtered) {
+      deduped.set(t.id, t)
+    }
+
     const result = await Promise.all(
-      tools
+      Array.from(deduped.values())
         .filter((t) => {
           // Enable websearch/codesearch for zen users OR via enable flag
           if (t.id === "codesearch" || t.id === "websearch") {

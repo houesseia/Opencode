@@ -29,6 +29,7 @@ type AskInput = {
 export function tool<Args extends z.ZodRawShape>(input: {
   description: string
   args: Args
+  providers?: string[]
   execute(args: z.infer<z.ZodObject<Args>>, context: ToolContext): Promise<string>
 }) {
   return input
