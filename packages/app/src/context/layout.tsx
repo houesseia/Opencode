@@ -90,6 +90,25 @@ export function pruneSessionKeys(input: {
     .slice(input.max)
 }
 
+type RootResult = {
+  root: string
+  project?: {
+    id?: string
+    worktree?: string
+    vcs?: string
+    sandboxes?: string[]
+  }
+}
+
+const norm = (dir: string) => {
+  const drive = dir.match(/^([A-Za-z]:)[\\/]+$/)
+  if (drive) return `${drive[1].toLowerCase()}/`
+  if (/^[\\/]+$/.test(dir)) return "/"
+  const key = dir.replace(/[\\/]+$/, "").replaceAll("\\", "/")
+  if (/^[A-Za-z]:\//.test(key) || key.startsWith("//")) return key.toLowerCase()
+  return key
+}
+
 function nextSessionTabsForOpen(current: SessionTabs | undefined, tab: string): SessionTabs {
   const all = current?.all ?? []
   if (tab === "review") return { all: all.filter((x) => x !== "review"), active: tab }
@@ -457,9 +476,30 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       return directory
     }
 
+    const resolveRoot = (directory: string): Promise<RootResult> => {
+      return globalSdk
+        .createClient({ directory, throwOnError: true })
+        .project.current()
+        .then((x) => {
+          const project = x.data
+          return {
+            root: project?.worktree && project.id !== "global" ? project.worktree : directory,
+            project: project
+              ? {
+                  id: project.id,
+                  worktree: project.worktree,
+                  vcs: project.vcs,
+                  sandboxes: project.sandboxes,
+                }
+              : undefined,
+          }
+        })
+        .catch(() => ({ root: directory }))
+    }
+
     createEffect(() => {
       const projects = server.projects.list()
-      const seen = new Set(projects.map((project) => project.worktree))
+      const seen = new Set(projects.map((project) => norm(project.worktree)))
 
       batch(() => {
         for (const project of projects) {
@@ -468,9 +508,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
           server.projects.close(project.worktree)
 
-          if (!seen.has(root)) {
+          const key = norm(root)
+          if (!seen.has(key)) {
             server.projects.open(root)
-            seen.add(root)
+            seen.add(key)
           }
 
           if (project.expanded) server.projects.expand(root)
@@ -565,11 +606,18 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       projects: {
         list,
-        open(directory: string) {
-          const root = rootFor(directory)
-          if (server.projects.list().find((x) => x.worktree === root)) return
+        resolve(directory: string) {
+          return resolveRoot(directory)
+        },
+        async open(directory: string, resolved?: RootResult) {
+          const value = resolved ?? (await resolveRoot(directory))
+          const root = value.root
+          const key = norm(root)
+          const exists = server.projects.list().some((x) => norm(x.worktree) === key)
+          if (exists) return value
           globalSync.project.loadSessions(root)
           server.projects.open(root)
+          return value
         },
         close(directory: string) {
           server.projects.close(directory)
