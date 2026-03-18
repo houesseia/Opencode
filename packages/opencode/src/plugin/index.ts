@@ -107,10 +107,16 @@ export namespace Plugin {
       hooks,
       input,
     }
+  }, async ({ hooks }) => {
+    for (const hook of hooks) {
+      await hook["shutdown"]?.().catch((err: unknown) => {
+        log.error("plugin shutdown hook failed", { error: err })
+      })
+    }
   })
 
   export async function trigger<
-    Name extends Exclude<keyof Required<Hooks>, "auth" | "event" | "tool">,
+    Name extends Exclude<keyof Required<Hooks>, "auth" | "event" | "tool" | "shutdown">,
     Input = Parameters<Required<Hooks>[Name]>[0],
     Output = Parameters<Required<Hooks>[Name]>[1],
   >(name: Name, input: Input, output: Output): Promise<Output> {
