@@ -1234,32 +1234,39 @@ export namespace Provider {
     return info
   }
 
-  export async function getLanguage(model: Model): Promise<LanguageModelV2> {
-    const s = await state()
-    const key = `${model.providerID}/${model.id}`
-    if (s.models.has(key)) return s.models.get(key)!
+ export async function getLanguage(model: Model): Promise<LanguageModelV2> {
+  const s = await state()
+  const key = `${model.providerID}/${model.id}`
+  if (s.models.has(key)) return s.models.get(key)!
 
-    const provider = s.providers[model.providerID]
-    const sdk = await getSDK(model)
+  const provider = s.providers[model.providerID]
+  const sdk = await getSDK(model)
 
-    try {
-      const language = s.modelLoaders[model.providerID]
+  try {
+    const language =
+      // OpenAI-compatible: use chat-completions endpoint via sdk.languageModel
+      provider.info.apiType === "chat-completions"
+        ? sdk.languageModel(model.api.id)
+        // default behavior from dev: use modelLoaders if present
+        : s.modelLoaders[model.providerID]
         ? await s.modelLoaders[model.providerID](sdk, model.api.id, provider.options)
         : sdk.languageModel(model.api.id)
-      s.models.set(key, language)
-      return language
-    } catch (e) {
-      if (e instanceof NoSuchModelError)
-        throw new ModelNotFoundError(
-          {
-            modelID: model.id,
-            providerID: model.providerID,
-          },
-          { cause: e },
-        )
-      throw e
-    }
+
+    s.models.set(key, language)
+    return language
+  } catch (e) {
+    if (e instanceof NoSuchModelError)
+      throw new ModelNotFoundError(
+        {
+          modelID: model.id,
+          providerID: model.providerID,
+        },
+        { cause: e },
+      )
+    throw e
   }
+}
+
 
   export async function closest(providerID: ProviderID, query: string[]) {
     const s = await state()

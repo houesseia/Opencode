@@ -70,13 +70,18 @@ export namespace ModelsDev {
   })
   export type Model = z.infer<typeof Model>
 
-  export const Provider = z.object({
+export const Provider = z
+  .object({
     api: z.string().optional(),
+    apiType: z.enum(["responses", "chat-completions"]).optional(),
     name: z.string(),
     env: z.array(z.string()),
     id: z.string(),
     npm: z.string().optional(),
     models: z.record(z.string(), Model),
+  })
+  .openapi({
+    ref: "Provider",
   })
 
   export type Provider = z.infer<typeof Provider>
