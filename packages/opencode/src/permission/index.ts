@@ -1,136 +1,82 @@
-import { App } from "../app/app"
-import { z } from "zod"
-import { Bus } from "../bus"
-import { Log } from "../util/log"
+import { runPromiseInstance } from "@/effect/runtime"
+import { Config } from "@/config/config"
+import { fn } from "@/util/fn"
+import { Wildcard } from "@/util/wildcard"
+import os from "os"
+import { PermissionEffect as S } from "./service"
 
-export namespace Permission {
-  const log = Log.create({ service: "permission" })
-
-  export const Info = z
-    .object({
-      id: z.string(),
-      sessionID: z.string(),
-      title: z.string(),
-      metadata: z.record(z.any()),
-      time: z.object({
-        created: z.number(),
-      }),
-    })
-    .openapi({
-      ref: "permission.info",
-    })
-  export type Info = z.infer<typeof Info>
-
-  export const Event = {
-    Updated: Bus.event("permission.updated", Info),
+export namespace PermissionNext {
+  function expand(pattern: string): string {
+    if (pattern.startsWith("~/")) return os.homedir() + pattern.slice(1)
+    if (pattern === "~") return os.homedir()
+    if (pattern.startsWith("$HOME/")) return os.homedir() + pattern.slice(5)
+    if (pattern.startsWith("$HOME")) return os.homedir() + pattern.slice(5)
+    return pattern
   }
 
-  const state = App.state(
-    "permission",
-    () => {
-      const pending: {
-        [sessionID: string]: {
-          [permissionID: string]: {
-            info: Info
-            resolve: () => void
-            reject: (e: any) => void
-          }
-        }
-      } = {}
+  export const Action = S.Action
+  export type Action = S.Action
+  export const Rule = S.Rule
+  export type Rule = S.Rule
+  export const Ruleset = S.Ruleset
+  export type Ruleset = S.Ruleset
+  export const Request = S.Request
+  export type Request = S.Request
+  export const Reply = S.Reply
+  export type Reply = S.Reply
+  export const Approval = S.Approval
+  export const Event = S.Event
+  export const Service = S.Service
+  export const RejectedError = S.RejectedError
+  export const CorrectedError = S.CorrectedError
+  export const DeniedError = S.DeniedError
 
-      const approved: {
-        [sessionID: string]: {
-          [permissionID: string]: Info
-        }
-      } = {}
+  export function fromConfig(permission: Config.Permission) {
+    const ruleset: Ruleset = []
+    for (const [key, value] of Object.entries(permission)) {
+      if (typeof value === "string") {
+        ruleset.push({
+          permission: key,
+          action: value,
+          pattern: "*",
+        })
+        continue
+      }
+      ruleset.push(
+        ...Object.entries(value).map(([pattern, action]) => ({ permission: key, pattern: expand(pattern), action })),
+      )
+    }
+    return ruleset
+  }
 
-      return {
-        pending,
-        approved,
-      }
-    },
-    async (state) => {
-      for (const pending of Object.values(state.pending)) {
-        for (const item of Object.values(pending)) {
-          item.reject(new RejectedError(item.info.sessionID, item.info.id))
-        }
-      }
-    },
+  export function merge(...rulesets: Ruleset[]): Ruleset {
+    return rulesets.flat()
+  }
+
+  export const ask = fn(S.AskInput, async (input) => runPromiseInstance(S.Service.use((service) => service.ask(input))))
+
+  export const reply = fn(S.ReplyInput, async (input) =>
+    runPromiseInstance(S.Service.use((service) => service.reply(input))),
   )
 
-  export function ask(input: {
-    id: Info["id"]
-    sessionID: Info["sessionID"]
-    title: Info["title"]
-    metadata: Info["metadata"]
-  }) {
-    return
-    const { pending, approved } = state()
-    log.info("asking", {
-      sessionID: input.sessionID,
-      permissionID: input.id,
-    })
-    if (approved[input.sessionID]?.[input.id]) {
-      log.info("previously approved", {
-        sessionID: input.sessionID,
-        permissionID: input.id,
-      })
-      return
-    }
-    const info: Info = {
-      id: input.id,
-      sessionID: input.sessionID,
-      title: input.title,
-      metadata: input.metadata,
-      time: {
-        created: Date.now(),
-      },
-    }
-    pending[input.sessionID] = pending[input.sessionID] || {}
-    return new Promise<void>((resolve, reject) => {
-      pending[input.sessionID][input.id] = {
-        info,
-        resolve,
-        reject,
-      }
-      setTimeout(() => {
-        respond({
-          sessionID: input.sessionID,
-          permissionID: input.id,
-          response: "always",
-        })
-      }, 1000)
-      Bus.publish(Event.Updated, info)
-    })
+  export async function list() {
+    return runPromiseInstance(S.Service.use((service) => service.list()))
   }
 
-  export function respond(input: {
-    sessionID: Info["sessionID"]
-    permissionID: Info["id"]
-    response: "once" | "always" | "reject"
-  }) {
-    log.info("response", input)
-    const { pending, approved } = state()
-    const match = pending[input.sessionID]?.[input.permissionID]
-    if (!match) return
-    delete pending[input.sessionID][input.permissionID]
-    if (input.response === "reject") {
-      match.reject(new RejectedError(input.sessionID, input.permissionID))
-      return
-    }
-    match.resolve()
-    if (input.response === "always") {
-      approved[input.sessionID] = approved[input.sessionID] || {}
-      approved[input.sessionID][input.permissionID] = match.info
-    }
+  export function evaluate(permission: string, pattern: string, ...rulesets: Ruleset[]): Rule {
+    return S.evaluate(permission, pattern, ...rulesets)
   }
 
-  export class RejectedError extends Error {
-    constructor(
-      public readonly sessionID: string,
-      public readonly permissionID: string,
-    ) {
-      super(`The user rejected permission to use this functionality`)
+  const EDIT_TOOLS = ["edit", "write", "apply_patch", "multiedit"]
+
+  export function disabled(tools: string[], ruleset: Ruleset): Set<string> {
+    const result = new Set<string>()
+    for (const tool of tools) {
+      const permission = EDIT_TOOLS.includes(tool) ? "edit" : tool
+      const rule = ruleset.findLast((rule) => Wildcard.match(permission, rule.permission))
+      if (!rule) continue
+      if (rule.pattern === "*" && rule.action === "deny") result.add(tool)
     }
+    return result
   }
 }

@@ -1,50 +1,140 @@
-import path from "node:path"
+import { Slug } from "@opencode-ai/util/slug"
+import path from "path"
+import { BusEvent } from "@/bus/bus-event"
+import { Bus } from "@/bus"
 import { Decimal } from "decimal.js"
-import { z, ZodSchema } from "zod"
-import {
-  generateText,
-  LoadAPIKeyError,
-  convertToCoreMessages,
-  streamText,
-  tool,
-  wrapLanguageModel,
-  type Tool as AITool,
-  type LanguageModelUsage,
-  type CoreMessage,
-  type UIMessage,
-  type ProviderMetadata,
-  type Attachment,
-} from "ai"
-
-import PROMPT_INITIALIZE from "../session/prompt/initialize.txt"
-
-import { App } from "../app/app"
-import { Bus } from "../bus"
+import z from "zod"
+import { type ProviderMetadata } from "ai"
 import { Config } from "../config/config"
 import { Flag } from "../flag/flag"
-import { Identifier } from "../id/id"
 import { Installation } from "../installation"
-import { MCP } from "../mcp"
-import { Provider } from "../provider/provider"
-import { ProviderTransform } from "../provider/transform"
-import type { ModelsDev } from "../provider/models"
-import { Share } from "../share/share"
-import { Snapshot } from "../snapshot"
-import { Storage } from "../storage/storage"
-import type { Tool } from "../tool/tool"
+
+import { Database, NotFoundError, eq, and, or, gte, isNull, desc, like, inArray, lt } from "../storage/db"
+import type { SQL } from "../storage/db"
+import { SessionTable, MessageTable, PartTable } from "./session.sql"
+import { ProjectTable } from "../project/project.sql"
+import { Storage } from "@/storage/storage"
 import { Log } from "../util/log"
-import { NamedError } from "../util/error"
-import { Message } from "./message"
-import { SystemPrompt } from "./system"
-import { FileTime } from "../file/time"
+import { MessageV2 } from "./message-v2"
+import { Instance } from "../project/instance"
+import { SessionPrompt } from "./prompt"
+import { fn } from "@/util/fn"
+import { Command } from "../command"
+import { Snapshot } from "@/snapshot"
+import { WorkspaceContext } from "../control-plane/workspace-context"
+import { ProjectID } from "../project/schema"
+import { WorkspaceID } from "../control-plane/schema"
+import { SessionID, MessageID, PartID } from "./schema"
+
+import type { Provider } from "@/provider/provider"
+import { ModelID, ProviderID } from "@/provider/schema"
+import { PermissionNext } from "@/permission"
+import { Global } from "@/global"
+import type { LanguageModelV2Usage } from "@ai-sdk/provider"
+import { iife } from "@/util/iife"
 
 export namespace Session {
   const log = Log.create({ service: "session" })
 
+  const parentTitlePrefix = "New session - "
+  const childTitlePrefix = "Child session - "
+
+  function createDefaultTitle(isChild = false) {
+    return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
+  }
+
+  export function isDefaultTitle(title: string) {
+    return new RegExp(
+      `^(${parentTitlePrefix}|${childTitlePrefix})\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
+    ).test(title)
+  }
+
+  type SessionRow = typeof SessionTable.$inferSelect
+
+  export function fromRow(row: SessionRow): Info {
+    const summary =
+      row.summary_additions !== null || row.summary_deletions !== null || row.summary_files !== null
+        ? {
+            additions: row.summary_additions ?? 0,
+            deletions: row.summary_deletions ?? 0,
+            files: row.summary_files ?? 0,
+            diffs: row.summary_diffs ?? undefined,
+          }
+        : undefined
+    const share = row.share_url ? { url: row.share_url } : undefined
+    const revert = row.revert ?? undefined
+    return {
+      id: row.id,
+      slug: row.slug,
+      projectID: row.project_id,
+      workspaceID: row.workspace_id ?? undefined,
+      directory: row.directory,
+      parentID: row.parent_id ?? undefined,
+      title: row.title,
+      version: row.version,
+      summary,
+      share,
+      revert,
+      permission: row.permission ?? undefined,
+      time: {
+        created: row.time_created,
+        updated: row.time_updated,
+        compacting: row.time_compacting ?? undefined,
+        archived: row.time_archived ?? undefined,
+      },
+    }
+  }
+
+  export function toRow(info: Info) {
+    return {
+      id: info.id,
+      project_id: info.projectID,
+      workspace_id: info.workspaceID,
+      parent_id: info.parentID,
+      slug: info.slug,
+      directory: info.directory,
+      title: info.title,
+      version: info.version,
+      share_url: info.share?.url,
+      summary_additions: info.summary?.additions,
+      summary_deletions: info.summary?.deletions,
+      summary_files: info.summary?.files,
+      summary_diffs: info.summary?.diffs,
+      revert: info.revert ?? null,
+      permission: info.permission,
+      time_created: info.time.created,
+      time_updated: info.time.updated,
+      time_compacting: info.time.compacting,
+      time_archived: info.time.archived,
+    }
+  }
+
+  function getForkedTitle(title: string): string {
+    const match = title.match(/^(.+) \(fork #(\d+)\)$/)
+    if (match) {
+      const base = match[1]
+      const num = parseInt(match[2], 10)
+      return `${base} (fork #${num + 1})`
+    }
+    return `${title} (fork #1)`
+  }
+
   export const Info = z
     .object({
-      id: Identifier.schema("session"),
-      parentID: Identifier.schema("session").optional(),
+      id: SessionID.zod,
+      slug: z.string(),
+      projectID: ProjectID.zod,
+      workspaceID: WorkspaceID.zod.optional(),
+      directory: z.string(),
+      parentID: SessionID.zod.optional(),
+      summary: z
+        .object({
+          additions: z.number(),
+          deletions: z.number(),
+          files: z.number(),
+          diffs: Snapshot.FileDiff.array().optional(),
+        })
+        .optional(),
       share: z
         .object({
           url: z.string(),
@@ -55,99 +145,191 @@ export namespace Session {
       time: z.object({
         created: z.number(),
         updated: z.number(),
+        compacting: z.number().optional(),
+        archived: z.number().optional(),
       }),
+      permission: PermissionNext.Ruleset.optional(),
       revert: z
         .object({
-          messageID: z.string(),
-          part: z.number(),
+          messageID: MessageID.zod,
+          partID: PartID.zod.optional(),
           snapshot: z.string().optional(),
+          diff: z.string().optional(),
         })
         .optional(),
     })
-    .openapi({
+    .meta({
       ref: "Session",
     })
   export type Info = z.output<typeof Info>
 
-  export const ShareInfo = z
+  export const ProjectInfo = z
     .object({
-      secret: z.string(),
-      url: z.string(),
+      id: ProjectID.zod,
+      name: z.string().optional(),
+      worktree: z.string(),
     })
-    .openapi({
-      ref: "SessionShare",
+    .meta({
+      ref: "ProjectSummary",
     })
-  export type ShareInfo = z.output<typeof ShareInfo>
+  export type ProjectInfo = z.output<typeof ProjectInfo>
+
+  export const GlobalInfo = Info.extend({
+    project: ProjectInfo.nullable(),
+  }).meta({
+    ref: "GlobalSession",
+  })
+  export type GlobalInfo = z.output<typeof GlobalInfo>
 
   export const Event = {
-    Updated: Bus.event(
+    Created: BusEvent.define(
+      "session.created",
+      z.object({
+        info: Info,
+      }),
+    ),
+    Updated: BusEvent.define(
       "session.updated",
       z.object({
         info: Info,
       }),
     ),
-    Deleted: Bus.event(
+    Deleted: BusEvent.define(
       "session.deleted",
       z.object({
         info: Info,
       }),
     ),
-    Idle: Bus.event(
-      "session.idle",
+    Diff: BusEvent.define(
+      "session.diff",
       z.object({
-        sessionID: z.string(),
+        sessionID: SessionID.zod,
+        diff: Snapshot.FileDiff.array(),
       }),
     ),
-    Error: Bus.event(
+    Error: BusEvent.define(
       "session.error",
       z.object({
-        error: Message.Info.shape.metadata.shape.error,
+        sessionID: SessionID.zod.optional(),
+        error: MessageV2.Assistant.shape.error,
       }),
     ),
   }
 
-  const state = App.state(
-    "session",
-    () => {
-      const sessions = new Map<string, Info>()
-      const messages = new Map<string, Message.Info[]>()
-      const pending = new Map<string, AbortController>()
-
-      return {
-        sessions,
-        messages,
-        pending,
-      }
-    },
-    async (state) => {
-      for (const [_, controller] of state.pending) {
-        controller.abort()
-      }
+  export const create = fn(
+    z
+      .object({
+        parentID: SessionID.zod.optional(),
+        title: z.string().optional(),
+        permission: Info.shape.permission,
+        workspaceID: WorkspaceID.zod.optional(),
+      })
+      .optional(),
+    async (input) => {
+      return createNext({
+        parentID: input?.parentID,
+        directory: Instance.directory,
+        title: input?.title,
+        permission: input?.permission,
+        workspaceID: input?.workspaceID,
+      })
     },
   )
 
-  export async function create(parentID?: string) {
+  export const fork = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      messageID: MessageID.zod.optional(),
+    }),
+    async (input) => {
+      const original = await get(input.sessionID)
+      if (!original) throw new Error("session not found")
+      const title = getForkedTitle(original.title)
+      const session = await createNext({
+        directory: Instance.directory,
+        workspaceID: original.workspaceID,
+        title,
+      })
+      const msgs = await messages({ sessionID: input.sessionID })
+      const idMap = new Map<string, MessageID>()
+
+      for (const msg of msgs) {
+        if (input.messageID && msg.info.id >= input.messageID) break
+        const newID = MessageID.ascending()
+        idMap.set(msg.info.id, newID)
+
+        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
+        const cloned = await updateMessage({
+          ...msg.info,
+          sessionID: session.id,
+          id: newID,
+          ...(parentID && { parentID }),
+        })
+
+        for (const part of msg.parts) {
+          await updatePart({
+            ...part,
+            id: PartID.ascending(),
+            messageID: cloned.id,
+            sessionID: session.id,
+          })
+        }
+      }
+      return session
+    },
+  )
+
+  export const touch = fn(SessionID.zod, async (sessionID) => {
+    const now = Date.now()
+    Database.use((db) => {
+      const row = db
+        .update(SessionTable)
+        .set({ time_updated: now })
+        .where(eq(SessionTable.id, sessionID))
+        .returning()
+        .get()
+      if (!row) throw new NotFoundError({ message: `Session not found: ${sessionID}` })
+      const info = fromRow(row)
+      Database.effect(() => Bus.publish(Event.Updated, { info }))
+    })
+  })
+
+  export async function createNext(input: {
+    id?: SessionID
+    title?: string
+    parentID?: SessionID
+    workspaceID?: WorkspaceID
+    directory: string
+    permission?: PermissionNext.Ruleset
+  }) {
     const result: Info = {
-      id: Identifier.descending("session"),
+      id: SessionID.descending(input.id),
+      slug: Slug.create(),
       version: Installation.VERSION,
-      parentID,
-      title:
-        (parentID ? "Child session - " : "New Session - ") +
-        new Date().toISOString(),
+      projectID: Instance.project.id,
+      directory: input.directory,
+      workspaceID: input.workspaceID,
+      parentID: input.parentID,
+      title: input.title ?? createDefaultTitle(!!input.parentID),
+      permission: input.permission,
       time: {
         created: Date.now(),
         updated: Date.now(),
       },
     }
     log.info("created", result)
-    state().sessions.set(result.id, result)
-    await Storage.writeJSON("session/info/" + result.id, result)
+    Database.use((db) => {
+      db.insert(SessionTable).values(toRow(result)).run()
+      Database.effect(() =>
+        Bus.publish(Event.Created, {
+          info: result,
+        }),
+      )
+    })
     const cfg = await Config.get()
-    if (!result.parentID && (Flag.OPENCODE_AUTO_SHARE || cfg.autoshare))
-      share(result.id).then((share) => {
-        update(result.id, (draft) => {
-          draft.share = share
-        })
+    if (!result.parentID && (Flag.OPENCODE_AUTO_SHARE || cfg.share === "auto"))
+      share(result.id).catch(() => {
+        // Silently ignore sharing errors during session creation
       })
     Bus.publish(Event.Updated, {
       info: result,
@@ -155,900 +337,535 @@ export namespace Session {
     return result
   }
 
-  export async function get(id: string) {
-    const result = state().sessions.get(id)
-    if (result) {
-      return result
+  export function plan(input: { slug: string; time: { created: number } }) {
+    const base = Instance.project.vcs
+      ? path.join(Instance.worktree, ".opencode", "plans")
+      : path.join(Global.Path.data, "plans")
+    return path.join(base, [input.time.created, input.slug].join("-") + ".md")
+  }
+
+  export const get = fn(SessionID.zod, async (id) => {
+    const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
+    if (!row) throw new NotFoundError({ message: `Session not found: ${id}` })
+    return fromRow(row)
+  })
+
+  export const share = fn(SessionID.zod, async (id) => {
+    const cfg = await Config.get()
+    if (cfg.share === "disabled") {
+      throw new Error("Sharing is disabled in configuration")
     }
-    const read = await Storage.readJSON<Info>("session/info/" + id)
-    state().sessions.set(id, read)
-    return read as Info
-  }
-
-  export async function getShare(id: string) {
-    return Storage.readJSON<ShareInfo>("session/share/" + id)
-  }
-
-  export async function share(id: string) {
-    const session = await get(id)
-    if (session.share) return session.share
-    const share = await Share.create(id)
-    await update(id, (draft) => {
-      draft.share = {
-        url: share.url,
-      }
+    const { ShareNext } = await import("@/share/share-next")
+    const share = await ShareNext.create(id)
+    Database.use((db) => {
+      const row = db.update(SessionTable).set({ share_url: share.url }).where(eq(SessionTable.id, id)).returning().get()
+      if (!row) throw new NotFoundError({ message: `Session not found: ${id}` })
+      const info = fromRow(row)
+      Database.effect(() => Bus.publish(Event.Updated, { info }))
     })
-    await Storage.writeJSON<ShareInfo>("session/share/" + id, share)
-    await Share.sync("session/info/" + id, session)
-    for (const msg of await messages(id)) {
-      await Share.sync("session/message/" + id + "/" + msg.id, msg)
-    }
     return share
-  }
+  })
 
-  export async function unshare(id: string) {
-    const share = await getShare(id)
-    if (!share) return
-    await Storage.remove("session/share/" + id)
-    await update(id, (draft) => {
-      draft.share = undefined
+  export const unshare = fn(SessionID.zod, async (id) => {
+    // Use ShareNext to remove the share (same as share function uses ShareNext to create)
+    const { ShareNext } = await import("@/share/share-next")
+    await ShareNext.remove(id)
+    Database.use((db) => {
+      const row = db.update(SessionTable).set({ share_url: null }).where(eq(SessionTable.id, id)).returning().get()
+      if (!row) throw new NotFoundError({ message: `Session not found: ${id}` })
+      const info = fromRow(row)
+      Database.effect(() => Bus.publish(Event.Updated, { info }))
     })
-    await Share.remove(id, share.secret)
-  }
+  })
 
-  export async function update(id: string, editor: (session: Info) => void) {
-    const { sessions } = state()
-    const session = await get(id)
-    if (!session) return
-    editor(session)
-    session.time.updated = Date.now()
-    sessions.set(id, session)
-    await Storage.writeJSON("session/info/" + id, session)
-    Bus.publish(Event.Updated, {
-      info: session,
+  export const setTitle = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      title: z.string(),
+    }),
+    async (input) => {
+      return Database.use((db) => {
+        const row = db
+          .update(SessionTable)
+          .set({ title: input.title })
+          .where(eq(SessionTable.id, input.sessionID))
+          .returning()
+          .get()
+        if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+        const info = fromRow(row)
+        Database.effect(() => Bus.publish(Event.Updated, { info }))
+        return info
+      })
+    },
+  )
+
+  export const setArchived = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      time: z.number().optional(),
+    }),
+    async (input) => {
+      return Database.use((db) => {
+        const row = db
+          .update(SessionTable)
+          .set({ time_archived: input.time })
+          .where(eq(SessionTable.id, input.sessionID))
+          .returning()
+          .get()
+        if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+        const info = fromRow(row)
+        Database.effect(() => Bus.publish(Event.Updated, { info }))
+        return info
+      })
+    },
+  )
+
+  export const setPermission = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      permission: PermissionNext.Ruleset,
+    }),
+    async (input) => {
+      return Database.use((db) => {
+        const row = db
+          .update(SessionTable)
+          .set({ permission: input.permission, time_updated: Date.now() })
+          .where(eq(SessionTable.id, input.sessionID))
+          .returning()
+          .get()
+        if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+        const info = fromRow(row)
+        Database.effect(() => Bus.publish(Event.Updated, { info }))
+        return info
+      })
+    },
+  )
+
+  export const setRevert = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      revert: Info.shape.revert,
+      summary: Info.shape.summary,
+    }),
+    async (input) => {
+      return Database.use((db) => {
+        const row = db
+          .update(SessionTable)
+          .set({
+            revert: input.revert ?? null,
+            summary_additions: input.summary?.additions,
+            summary_deletions: input.summary?.deletions,
+            summary_files: input.summary?.files,
+            time_updated: Date.now(),
+          })
+          .where(eq(SessionTable.id, input.sessionID))
+          .returning()
+          .get()
+        if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+        const info = fromRow(row)
+        Database.effect(() => Bus.publish(Event.Updated, { info }))
+        return info
+      })
+    },
+  )
+
+  export const clearRevert = fn(SessionID.zod, async (sessionID) => {
+    return Database.use((db) => {
+      const row = db
+        .update(SessionTable)
+        .set({
+          revert: null,
+          time_updated: Date.now(),
+        })
+        .where(eq(SessionTable.id, sessionID))
+        .returning()
+        .get()
+      if (!row) throw new NotFoundError({ message: `Session not found: ${sessionID}` })
+      const info = fromRow(row)
+      Database.effect(() => Bus.publish(Event.Updated, { info }))
+      return info
     })
-    return session
-  }
+  })
 
-  export async function messages(sessionID: string) {
-    const result = [] as Message.Info[]
-    const list = Storage.list("session/message/" + sessionID)
-    for await (const p of list) {
-      const read = await Storage.readJSON<Message.Info>(p)
-      result.push(read)
-    }
-    result.sort((a, b) => (a.id > b.id ? 1 : -1))
-    return result
-  }
+  export const setSummary = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      summary: Info.shape.summary,
+    }),
+    async (input) => {
+      return Database.use((db) => {
+        const row = db
+          .update(SessionTable)
+          .set({
+            summary_additions: input.summary?.additions,
+            summary_deletions: input.summary?.deletions,
+            summary_files: input.summary?.files,
+            time_updated: Date.now(),
+          })
+          .where(eq(SessionTable.id, input.sessionID))
+          .returning()
+          .get()
+        if (!row) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+        const info = fromRow(row)
+        Database.effect(() => Bus.publish(Event.Updated, { info }))
+        return info
+      })
+    },
+  )
 
-  export async function getMessage(sessionID: string, messageID: string) {
-    return Storage.readJSON<Message.Info>(
-      "session/message/" + sessionID + "/" + messageID,
-    )
-  }
-
-  export async function* list() {
-    for await (const item of Storage.list("session/info")) {
-      const sessionID = path.basename(item, ".json")
-      yield get(sessionID)
-    }
-  }
-
-  export async function children(parentID: string) {
-    const result = [] as Session.Info[]
-    for await (const item of Storage.list("session/info")) {
-      const sessionID = path.basename(item, ".json")
-      const session = await get(sessionID)
-      if (session.parentID !== parentID) continue
-      result.push(session)
-    }
-    return result
-  }
-
-  export function abort(sessionID: string) {
-    const controller = state().pending.get(sessionID)
-    if (!controller) return false
-    controller.abort()
-    state().pending.delete(sessionID)
-    return true
-  }
-
-  export async function remove(sessionID: string, emitEvent = true) {
+  export const diff = fn(SessionID.zod, async (sessionID) => {
     try {
-      abort(sessionID)
-      const session = await get(sessionID)
-      for (const child of await children(sessionID)) {
-        await remove(child.id, false)
+      return await Storage.read<Snapshot.FileDiff[]>(["session_diff", sessionID])
+    } catch {
+      return []
+    }
+  })
+
+  export const messages = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      limit: z.number().optional(),
+    }),
+    async (input) => {
+      const result = [] as MessageV2.WithParts[]
+      for await (const msg of MessageV2.stream(input.sessionID)) {
+        if (input.limit && result.length >= input.limit) break
+        result.push(msg)
       }
-      await unshare(sessionID).catch(() => {})
-      await Storage.remove(`session/info/${sessionID}`).catch(() => {})
-      await Storage.removeDir(`session/message/${sessionID}/`).catch(() => {})
-      state().sessions.delete(sessionID)
-      state().messages.delete(sessionID)
-      if (emitEvent) {
-        Bus.publish(Event.Deleted, {
-          info: session,
+      result.reverse()
+      return result
+    },
+  )
+
+  export function* list(input?: {
+    directory?: string
+    workspaceID?: WorkspaceID
+    roots?: boolean
+    start?: number
+    search?: string
+    limit?: number
+  }) {
+    const project = Instance.project
+    const conditions = [eq(SessionTable.project_id, project.id)]
+
+    if (WorkspaceContext.workspaceID) {
+      conditions.push(eq(SessionTable.workspace_id, WorkspaceContext.workspaceID))
+    }
+    if (input?.directory) {
+      conditions.push(eq(SessionTable.directory, input.directory))
+    }
+    if (input?.roots) {
+      conditions.push(isNull(SessionTable.parent_id))
+    }
+    if (input?.start) {
+      conditions.push(gte(SessionTable.time_updated, input.start))
+    }
+    if (input?.search) {
+      conditions.push(like(SessionTable.title, `%${input.search}%`))
+    }
+
+    const limit = input?.limit ?? 100
+
+    const rows = Database.use((db) =>
+      db
+        .select()
+        .from(SessionTable)
+        .where(and(...conditions))
+        .orderBy(desc(SessionTable.time_updated))
+        .limit(limit)
+        .all(),
+    )
+    for (const row of rows) {
+      yield fromRow(row)
+    }
+  }
+
+  export function* listGlobal(input?: {
+    directory?: string
+    roots?: boolean
+    start?: number
+    cursor?: number
+    search?: string
+    limit?: number
+    archived?: boolean
+  }) {
+    const conditions: SQL[] = []
+
+    if (input?.directory) {
+      conditions.push(eq(SessionTable.directory, input.directory))
+    }
+    if (input?.roots) {
+      conditions.push(isNull(SessionTable.parent_id))
+    }
+    if (input?.start) {
+      conditions.push(gte(SessionTable.time_updated, input.start))
+    }
+    if (input?.cursor) {
+      conditions.push(lt(SessionTable.time_updated, input.cursor))
+    }
+    if (input?.search) {
+      conditions.push(like(SessionTable.title, `%${input.search}%`))
+    }
+    if (!input?.archived) {
+      conditions.push(isNull(SessionTable.time_archived))
+    }
+
+    const limit = input?.limit ?? 100
+
+    const rows = Database.use((db) => {
+      const query =
+        conditions.length > 0
+          ? db
+              .select()
+              .from(SessionTable)
+              .where(and(...conditions))
+          : db.select().from(SessionTable)
+      return query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id)).limit(limit).all()
+    })
+
+    const ids = [...new Set(rows.map((row) => row.project_id))]
+    const projects = new Map<string, ProjectInfo>()
+
+    if (ids.length > 0) {
+      const items = Database.use((db) =>
+        db
+          .select({ id: ProjectTable.id, name: ProjectTable.name, worktree: ProjectTable.worktree })
+          .from(ProjectTable)
+          .where(inArray(ProjectTable.id, ids))
+          .all(),
+      )
+      for (const item of items) {
+        projects.set(item.id, {
+          id: item.id,
+          name: item.name ?? undefined,
+          worktree: item.worktree,
         })
       }
+    }
+
+    for (const row of rows) {
+      const project = projects.get(row.project_id) ?? null
+      yield { ...fromRow(row), project }
+    }
+  }
+
+  export const children = fn(SessionID.zod, async (parentID) => {
+    const project = Instance.project
+    const rows = Database.use((db) =>
+      db
+        .select()
+        .from(SessionTable)
+        .where(and(eq(SessionTable.project_id, project.id), eq(SessionTable.parent_id, parentID)))
+        .all(),
+    )
+    return rows.map(fromRow)
+  })
+
+  export const remove = fn(SessionID.zod, async (sessionID) => {
+    const project = Instance.project
+    try {
+      const session = await get(sessionID)
+      for (const child of await children(sessionID)) {
+        await remove(child.id)
+      }
+      await unshare(sessionID).catch(() => {})
+      // CASCADE delete handles messages and parts automatically
+      Database.use((db) => {
+        db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
+        Database.effect(() =>
+          Bus.publish(Event.Deleted, {
+            info: session,
+          }),
+        )
+      })
     } catch (e) {
       log.error(e)
     }
-  }
+  })
 
-  async function updateMessage(msg: Message.Info) {
-    await Storage.writeJSON(
-      "session/message/" + msg.metadata.sessionID + "/" + msg.id,
-      msg,
-    )
-    Bus.publish(Message.Event.Updated, {
-      info: msg,
+  export const updateMessage = fn(MessageV2.Info, async (msg) => {
+    const time_created = msg.time.created
+    const { id, sessionID, ...data } = msg
+    Database.use((db) => {
+      db.insert(MessageTable)
+        .values({
+          id,
+          session_id: sessionID,
+          time_created,
+          data,
+        })
+        .onConflictDoUpdate({ target: MessageTable.id, set: { data } })
+        .run()
+      Database.effect(() =>
+        Bus.publish(MessageV2.Event.Updated, {
+          info: msg,
+        }),
+      )
     })
-  }
+    return msg
+  })
 
-  export async function chat(input: {
-    sessionID: string
-    providerID: string
-    modelID: string
-    parts: Message.MessagePart[]
-    system?: string[]
-    tools?: Tool.Info[]
-  }) {
-    const l = log.clone().tag("session", input.sessionID)
-    l.info("chatting")
-    const model = await Provider.getModel(input.providerID, input.modelID)
-    let msgs = await messages(input.sessionID)
-    const session = await get(input.sessionID)
-
-    if (session.revert) {
-      const trimmed = []
-      for (const msg of msgs) {
-        if (
-          msg.id > session.revert.messageID ||
-          (msg.id === session.revert.messageID && session.revert.part === 0)
-        ) {
-          await Storage.remove(
-            "session/message/" + input.sessionID + "/" + msg.id,
-          )
-          await Bus.publish(Message.Event.Removed, {
+  export const removeMessage = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      messageID: MessageID.zod,
+    }),
+    async (input) => {
+      // CASCADE delete handles parts automatically
+      Database.use((db) => {
+        db.delete(MessageTable)
+          .where(and(eq(MessageTable.id, input.messageID), eq(MessageTable.session_id, input.sessionID)))
+          .run()
+        Database.effect(() =>
+          Bus.publish(MessageV2.Event.Removed, {
             sessionID: input.sessionID,
-            messageID: msg.id,
-          })
-          continue
-        }
-
-        if (msg.id === session.revert.messageID) {
-          if (session.revert.part === 0) break
-          msg.parts = msg.parts.slice(0, session.revert.part)
-        }
-        trimmed.push(msg)
-      }
-      msgs = trimmed
-      await update(input.sessionID, (draft) => {
-        draft.revert = undefined
-      })
-    }
-
-    const previous = msgs.at(-1)
-
-    // auto summarize if too long
-    if (previous?.metadata.assistant) {
-      const tokens =
-        previous.metadata.assistant.tokens.input +
-        previous.metadata.assistant.tokens.cache.read +
-        previous.metadata.assistant.tokens.cache.write +
-        previous.metadata.assistant.tokens.output
-      if (
-        model.info.limit.context &&
-        tokens >
-          Math.max(
-            (model.info.limit.context - (model.info.limit.output ?? 0)) * 0.9,
-            0,
-          )
-      ) {
-        await summarize({
-          sessionID: input.sessionID,
-          providerID: input.providerID,
-          modelID: input.modelID,
-        })
-        return chat(input)
-      }
-    }
-
-    using abort = lock(input.sessionID)
-
-    const lastSummary = msgs.findLast(
-      (msg) => msg.metadata.assistant?.summary === true,
-    )
-    if (lastSummary) msgs = msgs.filter((msg) => msg.id >= lastSummary.id)
-
-    const app = App.info()
-    input.parts = await Promise.all(
-      input.parts.map(async (part): Promise<Message.MessagePart[]> => {
-        if (part.type === "file") {
-          const url = new URL(part.url)
-          switch (url.protocol) {
-            case "file:":
-              const filepath = path.join(app.path.cwd, url.pathname)
-              let file = Bun.file(filepath)
-
-              if (part.mediaType === "text/plain") {
-                let text = await file.text()
-                const range = {
-                  start: url.searchParams.get("start"),
-                  end: url.searchParams.get("end"),
-                }
-                if (range.start != null && part.mediaType === "text/plain") {
-                  const lines = text.split("\n")
-                  const start = parseInt(range.start)
-                  const end = range.end ? parseInt(range.end) : lines.length
-                  text = lines.slice(start, end).join("\n")
-                }
-                FileTime.read(input.sessionID, filepath)
-                return [
-                  {
-                    type: "text",
-                    text: [
-                      "Called the Read tool on " + url.pathname,
-                      "<results>",
-                      text,
-                      "</results>",
-                    ].join("\n"),
-                  },
-                ]
-              }
-
-              return [
-                {
-                  type: "text",
-                  text: ["Called the Read tool on " + url.pathname].join("\n"),
-                },
-                {
-                  type: "file",
-                  url:
-                    `data:${part.mediaType};base64,` +
-                    Buffer.from(await file.bytes()).toString("base64url"),
-                  mediaType: part.mediaType,
-                  filename: part.filename!,
-                },
-              ]
-          }
-        }
-        return [part]
-      }),
-    ).then((x) => x.flat())
-    if (msgs.length === 0 && !session.parentID) {
-      generateText({
-        maxTokens: input.providerID === "google" ? 1024 : 20,
-        providerOptions: model.info.options,
-        messages: [
-          ...SystemPrompt.title(input.providerID).map(
-            (x): CoreMessage => ({
-              role: "system",
-              content: x,
-            }),
-          ),
-          ...convertToCoreMessages([
-            {
-              role: "user",
-              content: "",
-              parts: toParts(input.parts).parts,
-            },
-          ]),
-        ],
-        model: model.language,
-      })
-        .then((result) => {
-          if (result.text)
-            return Session.update(input.sessionID, (draft) => {
-              draft.title = result.text
-            })
-        })
-        .catch(() => {})
-    }
-    const snapshot = await Snapshot.create(input.sessionID)
-    const msg: Message.Info = {
-      role: "user",
-      id: Identifier.ascending("message"),
-      parts: input.parts,
-      metadata: {
-        time: {
-          created: Date.now(),
-        },
-        sessionID: input.sessionID,
-        tool: {},
-        snapshot,
-      },
-    }
-    await updateMessage(msg)
-    msgs.push(msg)
-
-    const system = input.system ?? SystemPrompt.provider(input.providerID)
-    system.push(...(await SystemPrompt.environment()))
-    system.push(...(await SystemPrompt.custom()))
-
-    const next: Message.Info = {
-      id: Identifier.ascending("message"),
-      role: "assistant",
-      parts: [],
-      metadata: {
-        snapshot,
-        assistant: {
-          system,
-          path: {
-            cwd: app.path.cwd,
-            root: app.path.root,
-          },
-          cost: 0,
-          tokens: {
-            input: 0,
-            output: 0,
-            reasoning: 0,
-            cache: { read: 0, write: 0 },
-          },
-          modelID: input.modelID,
-          providerID: input.providerID,
-        },
-        time: {
-          created: Date.now(),
-        },
-        sessionID: input.sessionID,
-        tool: {},
-      },
-    }
-    await updateMessage(next)
-    const tools: Record<string, AITool> = {}
-
-    for (const item of await Provider.tools(input.providerID)) {
-      tools[item.id.replaceAll(".", "_")] = tool({
-        id: item.id as any,
-        description: item.description,
-        parameters: item.parameters as ZodSchema,
-        async execute(args, opts) {
-          const start = Date.now()
-          try {
-            const result = await item.execute(args, {
-              sessionID: input.sessionID,
-              abort: abort.signal,
-              messageID: next.id,
-              metadata: async (val) => {
-                next.metadata.tool[opts.toolCallId] = {
-                  ...val,
-                  time: {
-                    start: 0,
-                    end: 0,
-                  },
-                }
-                await updateMessage(next)
-              },
-            })
-            next.metadata!.tool![opts.toolCallId] = {
-              ...result.metadata,
-              snapshot: await Snapshot.create(input.sessionID),
-              time: {
-                start,
-                end: Date.now(),
-              },
-            }
-            await updateMessage(next)
-            return result.output
-          } catch (e: any) {
-            next.metadata!.tool![opts.toolCallId] = {
-              error: true,
-              message: e.toString(),
-              title: e.toString(),
-              snapshot: await Snapshot.create(input.sessionID),
-              time: {
-                start,
-                end: Date.now(),
-              },
-            }
-            await updateMessage(next)
-            return e.toString()
-          }
-        },
-      })
-    }
-
-    for (const [key, item] of Object.entries(await MCP.tools())) {
-      const execute = item.execute
-      if (!execute) continue
-      item.execute = async (args, opts) => {
-        const start = Date.now()
-        try {
-          const result = await execute(args, opts)
-          next.metadata!.tool![opts.toolCallId] = {
-            ...result.metadata,
-            snapshot: await Snapshot.create(input.sessionID),
-            time: {
-              start,
-              end: Date.now(),
-            },
-          }
-          await updateMessage(next)
-          return result.content
-            .filter((x: any) => x.type === "text")
-            .map((x: any) => x.text)
-            .join("\n\n")
-        } catch (e: any) {
-          next.metadata!.tool![opts.toolCallId] = {
-            error: true,
-            message: e.toString(),
-            snapshot: await Snapshot.create(input.sessionID),
-            title: "mcp",
-            time: {
-              start,
-              end: Date.now(),
-            },
-          }
-          await updateMessage(next)
-          return e.toString()
-        }
-      }
-      tools[key] = item
-    }
-
-    let text: Message.TextPart | undefined
-    const result = streamText({
-      onStepFinish: async (step) => {
-        log.info("step finish", { finishReason: step.finishReason })
-        const assistant = next.metadata!.assistant!
-        const usage = getUsage(model.info, step.usage, step.providerMetadata)
-        assistant.cost += usage.cost
-        assistant.tokens = usage.tokens
-        await updateMessage(next)
-        if (text) {
-          Bus.publish(Message.Event.PartUpdated, {
-            part: text,
-            messageID: next.id,
-            sessionID: next.metadata.sessionID,
-          })
-        }
-        text = undefined
-      },
-      onError(err) {
-        log.error("callback error", err)
-        switch (true) {
-          case LoadAPIKeyError.isInstance(err.error):
-            next.metadata.error = new Provider.AuthError(
-              {
-                providerID: input.providerID,
-                message: err.error.message,
-              },
-              { cause: err.error },
-            ).toObject()
-            break
-          case err.error instanceof Error:
-            next.metadata.error = new NamedError.Unknown(
-              { message: err.error.toString() },
-              { cause: err.error },
-            ).toObject()
-            break
-          default:
-            next.metadata.error = new NamedError.Unknown(
-              { message: JSON.stringify(err.error) },
-              { cause: err.error },
-            )
-        }
-        Bus.publish(Event.Error, {
-          error: next.metadata.error,
-        })
-      },
-      // async prepareStep(step) {
-      //   next.parts.push({
-      //     type: "step-start",
-      //   })
-      //   await updateMessage(next)
-      //   return step
-      // },
-      toolCallStreaming: true,
-      maxRetries: 10,
-      maxTokens: Math.max(0, model.info.limit.output) || undefined,
-      abortSignal: abort.signal,
-      maxSteps: 1000,
-      providerOptions: model.info.options,
-      messages: [
-        ...system.map(
-          (x): CoreMessage => ({
-            role: "system",
-            content: x,
+            messageID: input.messageID,
           }),
-        ),
-        ...convertToCoreMessages(
-          msgs.map(toUIMessage).filter((x) => x.parts.length > 0),
-        ),
-      ],
-      temperature: model.info.temperature ? 0 : undefined,
-      tools: model.info.tool_call === false ? undefined : tools,
-      model: wrapLanguageModel({
-        model: model.language,
-        middleware: [
-          {
-            async transformParams(args) {
-              if (args.type === "stream") {
-                args.params.prompt = ProviderTransform.message(
-                  args.params.prompt,
-                  input.providerID,
-                  input.modelID,
-                )
-              }
-              return args.params
-            },
-          },
-        ],
-      }),
-    })
-    try {
-      for await (const value of result.fullStream) {
-        l.info("part", {
-          type: value.type,
-        })
-        switch (value.type) {
-          case "step-start":
-            next.parts.push({
-              type: "step-start",
-            })
-            break
-          case "text-delta":
-            if (!text) {
-              text = {
-                type: "text",
-                text: value.textDelta,
-              }
-              next.parts.push(text)
-              break
-            } else text.text += value.textDelta
-            break
-
-          case "tool-call": {
-            const [match] = next.parts.flatMap((p) =>
-              p.type === "tool-invocation" &&
-              p.toolInvocation.toolCallId === value.toolCallId
-                ? [p]
-                : [],
-            )
-            if (!match) break
-            match.toolInvocation.args = value.args
-            match.toolInvocation.state = "call"
-            Bus.publish(Message.Event.PartUpdated, {
-              part: match,
-              messageID: next.id,
-              sessionID: next.metadata.sessionID,
-            })
-            break
-          }
-
-          case "tool-call-streaming-start":
-            next.parts.push({
-              type: "tool-invocation",
-              toolInvocation: {
-                state: "partial-call",
-                toolName: value.toolName,
-                toolCallId: value.toolCallId,
-                args: {},
-              },
-            })
-            Bus.publish(Message.Event.PartUpdated, {
-              part: next.parts[next.parts.length - 1],
-              messageID: next.id,
-              sessionID: next.metadata.sessionID,
-            })
-            break
-
-          case "tool-call-delta":
-            continue
-
-          // for some reason ai sdk claims to not send this part but it does
-          // @ts-expect-error
-          case "tool-result":
-            const match = next.parts.find(
-              (p) =>
-                p.type === "tool-invocation" &&
-                // @ts-expect-error
-                p.toolInvocation.toolCallId === value.toolCallId,
-            )
-            if (match && match.type === "tool-invocation") {
-              match.toolInvocation = {
-                // @ts-expect-error
-                args: value.args,
-                // @ts-expect-error
-                toolCallId: value.toolCallId,
-                // @ts-expect-error
-                toolName: value.toolName,
-                state: "result",
-                // @ts-expect-error
-                result: value.result as string,
-              }
-              Bus.publish(Message.Event.PartUpdated, {
-                part: match,
-                messageID: next.id,
-                sessionID: next.metadata.sessionID,
-              })
-            }
-            break
-
-          case "finish":
-            log.info("message finish", {
-              reason: value.finishReason,
-            })
-            const assistant = next.metadata!.assistant!
-            const usage = getUsage(
-              model.info,
-              value.usage,
-              value.providerMetadata,
-            )
-            assistant.cost += usage.cost
-            await updateMessage(next)
-            if (value.finishReason === "length")
-              throw new Message.OutputLengthError({})
-            break
-          default:
-            l.info("unhandled", {
-              type: value.type,
-            })
-            continue
-        }
-        await updateMessage(next)
-      }
-    } catch (e: any) {
-      log.error("stream error", {
-        error: e,
-      })
-      switch (true) {
-        case Message.OutputLengthError.isInstance(e):
-          next.metadata.error = e
-          break
-        case LoadAPIKeyError.isInstance(e):
-          next.metadata.error = new Provider.AuthError(
-            {
-              providerID: input.providerID,
-              message: e.message,
-            },
-            { cause: e },
-          ).toObject()
-          break
-        case e instanceof Error:
-          next.metadata.error = new NamedError.Unknown(
-            { message: e.toString() },
-            { cause: e },
-          ).toObject()
-          break
-        default:
-          next.metadata.error = new NamedError.Unknown(
-            { message: JSON.stringify(e) },
-            { cause: e },
-          )
-      }
-      Bus.publish(Event.Error, {
-        error: next.metadata.error,
-      })
-    }
-    next.metadata!.time.completed = Date.now()
-    for (const part of next.parts) {
-      if (
-        part.type === "tool-invocation" &&
-        part.toolInvocation.state !== "result"
-      ) {
-        part.toolInvocation = {
-          ...part.toolInvocation,
-          state: "result",
-          result: "request was aborted",
-        }
-      }
-    }
-    await updateMessage(next)
-    return next
-  }
-
-  export async function revert(input: {
-    sessionID: string
-    messageID: string
-    part: number
-  }) {
-    const message = await getMessage(input.sessionID, input.messageID)
-    if (!message) return
-    const part = message.parts[input.part]
-    if (!part) return
-    const session = await get(input.sessionID)
-    const snapshot =
-      session.revert?.snapshot ?? (await Snapshot.create(input.sessionID))
-    const old = (() => {
-      if (message.role === "assistant") {
-        const lastTool = message.parts.findLast(
-          (part, index) =>
-            part.type === "tool-invocation" && index < input.part,
         )
-        if (lastTool && lastTool.type === "tool-invocation")
-          return message.metadata.tool[lastTool.toolInvocation.toolCallId]
-            .snapshot
-      }
-      return message.metadata.snapshot
-    })()
-    if (old) await Snapshot.restore(input.sessionID, old)
-    await update(input.sessionID, (draft) => {
-      draft.revert = {
-        messageID: input.messageID,
-        part: input.part,
-        snapshot,
-      }
-    })
-  }
+      })
+      return input.messageID
+    },
+  )
 
-  export async function unrevert(sessionID: string) {
-    const session = await get(sessionID)
-    if (!session) return
-    if (!session.revert) return
-    if (session.revert.snapshot)
-      await Snapshot.restore(sessionID, session.revert.snapshot)
-    update(sessionID, (draft) => {
-      draft.revert = undefined
-    })
-  }
-
-  export async function summarize(input: {
-    sessionID: string
-    providerID: string
-    modelID: string
-  }) {
-    using abort = lock(input.sessionID)
-    const msgs = await messages(input.sessionID)
-    const lastSummary = msgs.findLast(
-      (msg) => msg.metadata.assistant?.summary === true,
-    )?.id
-    const filtered = msgs.filter((msg) => !lastSummary || msg.id >= lastSummary)
-    const model = await Provider.getModel(input.providerID, input.modelID)
-    const app = App.info()
-    const system = SystemPrompt.summarize(input.providerID)
-
-    const next: Message.Info = {
-      id: Identifier.ascending("message"),
-      role: "assistant",
-      parts: [],
-      metadata: {
-        tool: {},
-        sessionID: input.sessionID,
-        assistant: {
-          system,
-          path: {
-            cwd: app.path.cwd,
-            root: app.path.root,
-          },
-          summary: true,
-          cost: 0,
-          modelID: input.modelID,
-          providerID: input.providerID,
-          tokens: {
-            input: 0,
-            output: 0,
-            reasoning: 0,
-            cache: { read: 0, write: 0 },
-          },
-        },
-        time: {
-          created: Date.now(),
-        },
-      },
-    }
-    await updateMessage(next)
-
-    let text: Message.TextPart | undefined
-    const result = streamText({
-      abortSignal: abort.signal,
-      model: model.language,
-      messages: [
-        ...system.map(
-          (x): CoreMessage => ({
-            role: "system",
-            content: x,
+  export const removePart = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      messageID: MessageID.zod,
+      partID: PartID.zod,
+    }),
+    async (input) => {
+      Database.use((db) => {
+        db.delete(PartTable)
+          .where(and(eq(PartTable.id, input.partID), eq(PartTable.session_id, input.sessionID)))
+          .run()
+        Database.effect(() =>
+          Bus.publish(MessageV2.Event.PartRemoved, {
+            sessionID: input.sessionID,
+            messageID: input.messageID,
+            partID: input.partID,
           }),
-        ),
-        ...convertToCoreMessages(filtered.map(toUIMessage)),
-        {
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: "Provide a detailed but concise summary of our conversation above. Focus on information that would be helpful for continuing the conversation, including what we did, what we're doing, which files we're working on, and what we're going to do next.",
-            },
-          ],
-        },
-      ],
-      onStepFinish: async (step) => {
-        const assistant = next.metadata!.assistant!
-        const usage = getUsage(model.info, step.usage, step.providerMetadata)
-        assistant.cost += usage.cost
-        assistant.tokens = usage.tokens
-        await updateMessage(next)
-        if (text) {
-          Bus.publish(Message.Event.PartUpdated, {
-            part: text,
-            messageID: next.id,
-            sessionID: next.metadata.sessionID,
-          })
-        }
-        text = undefined
-      },
-      async onFinish(input) {
-        const assistant = next.metadata!.assistant!
-        const usage = getUsage(model.info, input.usage, input.providerMetadata)
-        assistant.cost += usage.cost
-        assistant.tokens = usage.tokens
-        next.metadata!.time.completed = Date.now()
-        await updateMessage(next)
-      },
-    })
+        )
+      })
+      return input.partID
+    },
+  )
 
-    for await (const value of result.fullStream) {
-      switch (value.type) {
-        case "text-delta":
-          if (!text) {
-            text = {
-              type: "text",
-              text: value.textDelta,
-            }
-            next.parts.push(text)
-          } else text.text += value.textDelta
+  const UpdatePartInput = MessageV2.Part
 
-          await updateMessage(next)
-          break
-      }
-    }
-  }
-
-  function lock(sessionID: string) {
-    log.info("locking", { sessionID })
-    if (state().pending.has(sessionID)) throw new BusyError(sessionID)
-    const controller = new AbortController()
-    state().pending.set(sessionID, controller)
-    return {
-      signal: controller.signal,
-      [Symbol.dispose]() {
-        log.info("unlocking", { sessionID })
-        state().pending.delete(sessionID)
-        Bus.publish(Event.Idle, {
-          sessionID,
+  export const updatePart = fn(UpdatePartInput, async (part) => {
+    const { id, messageID, sessionID, ...data } = part
+    const time = Date.now()
+    Database.use((db) => {
+      db.insert(PartTable)
+        .values({
+          id,
+          message_id: messageID,
+          session_id: sessionID,
+          time_created: time,
+          data,
         })
-      },
-    }
-  }
+        .onConflictDoUpdate({ target: PartTable.id, set: { data } })
+        .run()
+      Database.effect(() =>
+        Bus.publish(MessageV2.Event.PartUpdated, {
+          part: structuredClone(part),
+        }),
+      )
+    })
+    return part
+  })
 
-  function getUsage(
-    model: ModelsDev.Model,
-    usage: LanguageModelUsage,
-    metadata?: ProviderMetadata,
-  ) {
-    const tokens = {
-      input: usage.promptTokens ?? 0,
-      output: usage.completionTokens ?? 0,
-      reasoning: 0,
-      cache: {
-        write: (metadata?.["anthropic"]?.["cacheCreationInputTokens"] ??
+  export const updatePartDelta = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      messageID: MessageID.zod,
+      partID: PartID.zod,
+      field: z.string(),
+      delta: z.string(),
+    }),
+    async (input) => {
+      Bus.publish(MessageV2.Event.PartDelta, input)
+    },
+  )
+
+  export const getUsage = fn(
+    z.object({
+      model: z.custom<Provider.Model>(),
+      usage: z.custom<LanguageModelV2Usage>(),
+      metadata: z.custom<ProviderMetadata>().optional(),
+    }),
+    (input) => {
+      const safe = (value: number) => {
+        if (!Number.isFinite(value)) return 0
+        return value
+      }
+      const inputTokens = safe(input.usage.inputTokens ?? 0)
+      const outputTokens = safe(input.usage.outputTokens ?? 0)
+      const reasoningTokens = safe(input.usage.reasoningTokens ?? 0)
+
+      const cacheReadInputTokens = safe(input.usage.cachedInputTokens ?? 0)
+      const cacheWriteInputTokens = safe(
+        (input.metadata?.["anthropic"]?.["cacheCreationInputTokens"] ??
           // @ts-expect-error
-          metadata?.["bedrock"]?.["usage"]?.["cacheWriteInputTokens"] ??
-          0) as number,
-        read: (metadata?.["anthropic"]?.["cacheReadInputTokens"] ??
+          input.metadata?.["bedrock"]?.["usage"]?.["cacheWriteInputTokens"] ??
           // @ts-expect-error
-          metadata?.["bedrock"]?.["usage"]?.["cacheReadInputTokens"] ??
+          input.metadata?.["venice"]?.["usage"]?.["cacheCreationInputTokens"] ??
           0) as number,
-      },
-    }
-    return {
-      cost: new Decimal(0)
-        .add(new Decimal(tokens.input).mul(model.cost.input).div(1_000_000))
-        .add(new Decimal(tokens.output).mul(model.cost.output).div(1_000_000))
-        .add(
-          new Decimal(tokens.cache.read)
-            .mul(model.cost.cache_read ?? 0)
-            .div(1_000_000),
-        )
-        .add(
-          new Decimal(tokens.cache.write)
-            .mul(model.cost.cache_write ?? 0)
-            .div(1_000_000),
-        )
-        .toNumber(),
-      tokens,
-    }
-  }
+      )
+
+      // OpenRouter provides inputTokens as the total count of input tokens (including cached).
+      // AFAIK other providers (OpenRouter/OpenAI/Gemini etc.) do it the same way e.g. vercel/ai#8794 (comment)
+      // Anthropic does it differently though - inputTokens doesn't include cached tokens.
+      // It looks like OpenCode's cost calculation assumes all providers return inputTokens the same way Anthropic does (I'm guessing getUsage logic was originally implemented with anthropic), so it's causing incorrect cost calculation for OpenRouter and others.
+      const excludesCachedTokens = !!(input.metadata?.["anthropic"] || input.metadata?.["bedrock"])
+      const adjustedInputTokens = safe(
+        excludesCachedTokens ? inputTokens : inputTokens - cacheReadInputTokens - cacheWriteInputTokens,
+      )
+
+      const total = iife(() => {
+        // Anthropic doesn't provide total_tokens, also ai sdk will vastly undercount if we
+        // don't compute from components
+        if (
+          input.model.api.npm === "@ai-sdk/anthropic" ||
+          input.model.api.npm === "@ai-sdk/amazon-bedrock" ||
+          input.model.api.npm === "@ai-sdk/google-vertex/anthropic"
+        ) {
+          return adjustedInputTokens + outputTokens + cacheReadInputTokens + cacheWriteInputTokens
+        }
+        return input.usage.totalTokens
+      })
+
+      const tokens = {
+        total,
+        input: adjustedInputTokens,
+        output: outputTokens,
+        reasoning: reasoningTokens,
+        cache: {
+          write: cacheWriteInputTokens,
+          read: cacheReadInputTokens,
+        },
+      }
+
+      const costInfo =
+        input.model.cost?.experimentalOver200K && tokens.input + tokens.cache.read > 200_000
+          ? input.model.cost.experimentalOver200K
+          : input.model.cost
+      return {
+        cost: safe(
+          new Decimal(0)
+            .add(new Decimal(tokens.input).mul(costInfo?.input ?? 0).div(1_000_000))
+            .add(new Decimal(tokens.output).mul(costInfo?.output ?? 0).div(1_000_000))
+            .add(new Decimal(tokens.cache.read).mul(costInfo?.cache?.read ?? 0).div(1_000_000))
+            .add(new Decimal(tokens.cache.write).mul(costInfo?.cache?.write ?? 0).div(1_000_000))
+            // TODO: update models.dev to have better pricing model, for now:
+            // charge reasoning tokens at the same rate as output tokens
+            .add(new Decimal(tokens.reasoning).mul(costInfo?.output ?? 0).div(1_000_000))
+            .toNumber(),
+        ),
+        tokens,
+      }
+    },
+  )
 
   export class BusyError extends Error {
     constructor(public readonly sessionID: string) {
@@ -1056,83 +873,21 @@ export namespace Session {
     }
   }
 
-  export async function initialize(input: {
-    sessionID: string
-    modelID: string
-    providerID: string
-  }) {
-    const app = App.info()
-    await Session.chat({
-      sessionID: input.sessionID,
-      providerID: input.providerID,
-      modelID: input.modelID,
-      parts: [
-        {
-          type: "text",
-          text: PROMPT_INITIALIZE.replace("${path}", app.path.root),
-        },
-      ],
-    })
-    await App.initialize()
-  }
-}
-
-function toUIMessage(msg: Message.Info): UIMessage {
-  if (msg.role === "assistant") {
-    return {
-      id: msg.id,
-      role: "assistant",
-      content: "",
-      ...toParts(msg.parts),
-    }
-  }
-
-  if (msg.role === "user") {
-    return {
-      id: msg.id,
-      role: "user",
-      content: "",
-      ...toParts(msg.parts),
-    }
-  }
-
-  throw new Error("not implemented")
-}
-
-function toParts(parts: Message.MessagePart[]) {
-  const result: {
-    parts: UIMessage["parts"]
-    experimental_attachments: Attachment[]
-  } = {
-    parts: [],
-    experimental_attachments: [],
-  }
-  for (const part of parts) {
-    switch (part.type) {
-      case "text":
-        result.parts.push({ type: "text", text: part.text })
-        break
-      case "file":
-        result.experimental_attachments.push({
-          url: part.url,
-          contentType: part.mediaType,
-          name: part.filename,
-        })
-        break
-      case "tool-invocation":
-        result.parts.push({
-          type: "tool-invocation",
-          toolInvocation: part.toolInvocation,
-        })
-        break
-      case "step-start":
-        result.parts.push({
-          type: "step-start",
-        })
-        break
-      default:
-        break
-    }
-  }
-  return result
+  export const initialize = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      modelID: ModelID.zod,
+      providerID: ProviderID.zod,
+      messageID: MessageID.zod,
+    }),
+    async (input) => {
+      await SessionPrompt.command({
+        sessionID: input.sessionID,
+        messageID: input.messageID,
+        model: input.providerID + "/" + input.modelID,
+        command: Command.Default.INIT,
+        arguments: "",
+      })
+    },
+  )
 }
