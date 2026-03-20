@@ -196,6 +196,7 @@ export function StatusPopover() {
   const pluginCount = createMemo(() => plugins().length)
   const pluginEmpty = createMemo(() => pluginEmptyMessage(language.t("dialog.plugins.empty"), "opencode.json"))
   const [usageTick, setUsageTick] = createSignal(0)
+  const [showOnlyUsed, setShowOnlyUsed] = createSignal(false)
   const connected = createMemo(() => providers.connected())
   const usage = createMemo(() => {
     usageTick()
@@ -219,10 +220,34 @@ export function StatusPopover() {
     return item?.name ?? id
   }
 
+  const isPercentProvider = (id: string) => {
+    const label = `${id} ${name(id)}`.toLowerCase()
+    return label.includes("openai") || label.includes("claude") || label.includes("anthropic")
+  }
+
+  const usageRows = createMemo(() => {
+    const list = usage()
+    if (!showOnlyUsed()) return list
+    return list.filter((item) => item.weekly.used > 0 || item.session.used > 0)
+  })
+
+  const usagePercent = (used: number, limit: number) => {
+    if (limit <= 0) return null
+    return Math.min(100, Math.round((used / limit) * 100))
+  }
+
+  const usagePercentLabel = (used: number, limit: number) => {
+    const percent = usagePercent(used, limit)
+    if (percent === null) return "-"
+    return `${percent}%`
+  }
+
   const saveLimit = (id: string, key: "weekly" | "session", value: string) => {
-    const next = Number.parseInt(value, 10)
-    if (key === "weekly") setProviderLimit(sdk.directory, id, { weekly: Number.isFinite(next) ? next : 0 })
-    if (key === "session") setProviderLimit(sdk.directory, id, { session: Number.isFinite(next) ? next : 0 })
+    const raw = Number.parseInt(value, 10)
+    const next = Number.isFinite(raw) ? raw : 0
+    const limit = isPercentProvider(id) ? Math.max(0, Math.min(100, next)) : next
+    if (key === "weekly") setProviderLimit(sdk.directory, id, { weekly: limit })
+    if (key === "session") setProviderLimit(sdk.directory, id, { session: limit })
     setUsageTick((value) => value + 1)
   }
 
@@ -456,11 +481,19 @@ export function StatusPopover() {
           <Tabs.Content value="usage">
             <div class="flex flex-col px-2 pb-2">
               <div class="flex flex-col p-3 bg-background-base rounded-sm min-h-14 gap-3">
+                <div class="flex items-center gap-2 w-full px-2 py-1 border-b border-border-weak-base">
+                  <span class="text-12-regular text-text-weak flex-1">Only providers in use</span>
+                  <Switch checked={showOnlyUsed()} onChange={setShowOnlyUsed} />
+                </div>
                 <Show
-                  when={usage().length > 0}
+                  when={connected().length > 0}
                   fallback={<div class="text-14-regular text-text-base text-center my-auto">No connected providers</div>}
                 >
-                  <For each={usage()}>
+                  <Show
+                    when={usageRows().length > 0}
+                    fallback={<div class="text-14-regular text-text-base text-center my-auto">No providers with usage yet</div>}
+                  >
+                    <For each={usageRows()}>
                     {(item) => (
                       <div class="flex flex-col gap-2 w-full px-2 py-2 border-b border-border-weak-base last:border-b-0">
                         <div class="flex items-center justify-between">
@@ -472,32 +505,59 @@ export function StatusPopover() {
                           <input
                             type="number"
                             min="0"
-                            max="100000"
+                            max={isPercentProvider(item.id) ? "100" : "100000"}
                             value={item.weekly.limit}
                             onInput={(event) => saveLimit(item.id, "weekly", event.currentTarget.value)}
                             class="w-20 bg-transparent text-12-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1"
                           />
                           <span class="text-12-regular text-text-weak">
-                            {item.weekly.used}/{item.weekly.limit > 0 ? item.weekly.limit : "-"}
+                            <Show
+                              when={isPercentProvider(item.id)}
+                              fallback={`${item.weekly.used}/${item.weekly.limit > 0 ? item.weekly.limit : "-"}`}
+                            >
+                              {usagePercentLabel(item.weekly.used, item.weekly.limit)}
+                            </Show>
                           </span>
                         </div>
+                        <Show when={isPercentProvider(item.id)}>
+                          <div class="h-1.5 w-full bg-surface-raised-base rounded-full overflow-hidden">
+                            <div
+                              class="h-full transition-all bg-icon-success-base"
+                              style={{ width: `${usagePercent(item.weekly.used, item.weekly.limit) ?? 0}%` }}
+                            />
+                          </div>
+                        </Show>
                         <div class="flex items-center gap-2">
                           <span class="text-12-regular text-text-weak w-14">Session</span>
                           <input
                             type="number"
                             min="0"
-                            max="100000"
+                            max={isPercentProvider(item.id) ? "100" : "100000"}
                             value={item.session.limit}
                             onInput={(event) => saveLimit(item.id, "session", event.currentTarget.value)}
                             class="w-20 bg-transparent text-12-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1"
                           />
                           <span class="text-12-regular text-text-weak">
-                            {item.session.used}/{item.session.limit > 0 ? item.session.limit : "-"}
+                            <Show
+                              when={isPercentProvider(item.id)}
+                              fallback={`${item.session.used}/${item.session.limit > 0 ? item.session.limit : "-"}`}
+                            >
+                              {usagePercentLabel(item.session.used, item.session.limit)}
+                            </Show>
                           </span>
                         </div>
+                        <Show when={isPercentProvider(item.id)}>
+                          <div class="h-1.5 w-full bg-surface-raised-base rounded-full overflow-hidden">
+                            <div
+                              class="h-full transition-all bg-icon-success-base"
+                              style={{ width: `${usagePercent(item.session.used, item.session.limit) ?? 0}%` }}
+                            />
+                          </div>
+                        </Show>
                       </div>
                     )}
-                  </For>
+                    </For>
+                  </Show>
                 </Show>
               </div>
             </div>
