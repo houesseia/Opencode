@@ -64,6 +64,7 @@ import { useCommand, type CommandOption } from "@/context/command"
 import { ConstrainDragXAxis, getDraggableId } from "@/utils/solid-dnd"
 import { DialogSelectDirectory } from "@/components/dialog-select-directory"
 import { DialogEditProject } from "@/components/dialog-edit-project"
+import { DialogOpenProject } from "@/components/dialog-open-project"
 import { DebugBar } from "@/components/debug-bar"
 import { Titlebar } from "@/components/titlebar"
 import { useServer } from "@/context/server"
@@ -1003,6 +1004,13 @@ export default function Layout(props: ParentProps) {
         onSelect: () => chooseProject(),
       },
       {
+        id: "project.clone",
+        title: language.t("command.project.clone"),
+        category: language.t("command.category.project"),
+        keybind: "mod+shift+o",
+        onSelect: () => chooseCloneProject(),
+      },
+      {
         id: "provider.connect",
         title: language.t("command.provider.connect"),
         category: language.t("command.category.provider"),
@@ -1419,6 +1427,37 @@ export default function Layout(props: ParentProps) {
         () => resolve(null),
       )
     }
+  }
+
+  function chooseCloneProject() {
+    if (!(platform.platform === "desktop" && server.isLocal() && platform.cloneGitRepository)) {
+      void chooseProject()
+      return
+    }
+
+    function resolve(result: string | string[] | null) {
+      if (Array.isArray(result)) {
+        for (const directory of result) {
+          openProject(directory, false)
+        }
+        navigateToProject(result[0])
+        return
+      }
+
+      if (result) openProject(result)
+    }
+
+    dialog.show(
+      () => (
+        <DialogOpenProject
+          mode="git"
+          lockMode={true}
+          title={language.t("command.project.clone")}
+          onSelect={(directory) => resolve(directory)}
+        />
+      ),
+      () => resolve(null),
+    )
   }
 
   const deleteWorkspace = async (root: string, directory: string, leaveDeletedWorkspace = false) => {
