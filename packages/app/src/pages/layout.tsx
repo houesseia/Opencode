@@ -12,7 +12,7 @@ import {
   untrack,
   type Accessor,
 } from "solid-js"
-import { useNavigate, useParams } from "@solidjs/router"
+import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { useLayout, LocalProject } from "@/context/layout"
 import { useGlobalSync } from "@/context/global-sync"
 import { Persist, persisted } from "@/utils/persist"
@@ -90,13 +90,14 @@ import {
   type WorkspaceSidebarContext,
 } from "./layout/sidebar-workspace"
 import { ProjectDragOverlay, SortableProject, type ProjectSidebarContext } from "./layout/sidebar-project"
+import { GridToggleItem } from "./layout/sidebar-items"
 import { SidebarContent } from "./layout/sidebar-shell"
 
 export default function Layout(props: ParentProps) {
   const [store, setStore, , ready] = persisted(
     Persist.global("layout.page", ["layout.page.v1"]),
     createStore({
-      lastProjectSession: {} as { [directory: string]: { directory: string; id: string; at: number } },
+      lastProjectSession: {} as { [directory: string]: { directory: string; id: string; grid?: string; at: number } },
       activeProject: undefined as string | undefined,
       activeWorkspace: undefined as string | undefined,
       workspaceOrder: {} as Record<string, string[]>,
@@ -112,6 +113,7 @@ export default function Layout(props: ParentProps) {
   let scrollContainerRef: HTMLDivElement | undefined
 
   const params = useParams()
+  const [searchParams] = useSearchParams<{ grid?: string }>()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
   const layout = useLayout()
@@ -1197,7 +1199,7 @@ export default function Layout(props: ParentProps) {
   }
 
   function rememberSessionRoute(directory: string, id: string, root = activeProjectRoot(directory)) {
-    setStore("lastProjectSession", root, { directory, id, at: Date.now() })
+    setStore("lastProjectSession", root, { directory, id, grid: searchParams.grid, at: Date.now() })
     return root
   }
 
@@ -1243,12 +1245,13 @@ export default function Layout(props: ParentProps) {
       dirs = effectiveWorkspaceOrder(root, [root, ...listed], store.workspaceOrder[root])
       return canOpen(target)
     }
-    const openSession = async (target: { directory: string; id: string }) => {
+    const openSession = async (target: { directory: string; id: string; grid?: string }) => {
       if (!canOpen(target.directory)) return false
       const [data] = globalSync.child(target.directory, { bootstrap: false })
       if (data.session.some((item) => item.id === target.id)) {
-        setStore("lastProjectSession", root, { directory: target.directory, id: target.id, at: Date.now() })
-        navigateWithSidebarReset(`/${base64Encode(target.directory)}/session/${target.id}`)
+        setStore("lastProjectSession", root, { directory: target.directory, id: target.id, grid: target.grid, at: Date.now() })
+        const gridParam = layout.sidebar.gridMode() && target.grid ? `?grid=${target.grid}` : ""
+        navigateWithSidebarReset(`/${base64Encode(target.directory)}/session/${target.id}${gridParam}`)
         return true
       }
       const resolved = await globalSDK.client.session
@@ -1257,8 +1260,9 @@ export default function Layout(props: ParentProps) {
         .catch(() => undefined)
       if (!resolved?.directory) return false
       if (!canOpen(resolved.directory)) return false
-      setStore("lastProjectSession", root, { directory: resolved.directory, id: resolved.id, at: Date.now() })
-      navigateWithSidebarReset(`/${base64Encode(resolved.directory)}/session/${resolved.id}`)
+      setStore("lastProjectSession", root, { directory: resolved.directory, id: resolved.id, grid: target.grid, at: Date.now() })
+      const gridParam = layout.sidebar.gridMode() && target.grid ? `?grid=${target.grid}` : ""
+      navigateWithSidebarReset(`/${base64Encode(resolved.directory)}/session/${resolved.id}${gridParam}`)
       return true
     }
 
@@ -1702,9 +1706,9 @@ export default function Layout(props: ParentProps) {
   createEffect(
     on(
       () => {
-        return [pageReady(), route().slug, params.id, currentProject()?.worktree, currentDir()] as const
+        return [pageReady(), route().slug, params.id, searchParams.grid, currentProject()?.worktree, currentDir()] as const
       },
-      ([ready, slug, id, root, dir]) => {
+      ([ready, slug, id, grid, root, dir]) => {
         if (!ready || !slug || !dir) {
           activeRoute.session = ""
           activeRoute.sessionProject = ""
@@ -1719,7 +1723,7 @@ export default function Layout(props: ParentProps) {
           return
         }
 
-        const session = `${slug}/${id}`
+        const session = `${slug}/${id}?grid=${grid ?? ""}`
 
         if (!root) {
           activeRoute.session = session
@@ -2151,7 +2155,7 @@ export default function Layout(props: ParentProps) {
                 when={workspacesEnabled()}
                 fallback={
                   <>
-                    <div class="shrink-0 py-4">
+                    <div class="shrink-0 py-4 flex flex-col gap-2">
                       <Button
                         size="large"
                         icon="new-session"
@@ -2159,11 +2163,16 @@ export default function Layout(props: ParentProps) {
                         onClick={() => {
                           const dir = worktree()
                           if (!dir) return
-                          navigateWithSidebarReset(`/${base64Encode(dir)}/session`)
+                          if (layout.sidebar.gridMode() && searchParams.grid) {
+                            navigateWithSidebarReset(`/${base64Encode(dir)}/session?grid=${searchParams.grid},`)
+                          } else {
+                            navigateWithSidebarReset(`/${base64Encode(dir)}/session`)
+                          }
                         }}
                       >
                         {language.t("command.session.new")}
                       </Button>
+                      <GridToggleItem mobile={panelProps.mobile} sidebarExpanded={() => true} />
                     </div>
                     <div class="flex-1 min-h-0">
                       <LocalWorkspace
@@ -2178,7 +2187,7 @@ export default function Layout(props: ParentProps) {
                 }
               >
                 <>
-                  <div class="shrink-0 py-4">
+                  <div class="shrink-0 py-4 flex flex-col gap-2">
                     <Button
                       size="large"
                       icon="plus-small"
@@ -2191,6 +2200,7 @@ export default function Layout(props: ParentProps) {
                     >
                       {language.t("workspace.new")}
                     </Button>
+                    <GridToggleItem mobile={panelProps.mobile} sidebarExpanded={() => true} />
                   </div>
                   <div class="relative flex-1 min-h-0">
                     <DragDropProvider

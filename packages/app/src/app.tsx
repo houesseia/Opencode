@@ -1,3 +1,4 @@
+import { useLayout } from "@/context/layout"
 import "@/index.css"
 import { I18nProvider } from "@opencode-ai/ui/context"
 import { DialogProvider } from "@opencode-ai/ui/context/dialog"
@@ -8,10 +9,11 @@ import { Font } from "@opencode-ai/ui/font"
 import { Splash } from "@opencode-ai/ui/logo"
 import { ThemeProvider } from "@opencode-ai/ui/theme"
 import { MetaProvider } from "@solidjs/meta"
-import { type BaseRouterProps, Navigate, Route, Router } from "@solidjs/router"
+import { type BaseRouterProps, Navigate, Route, Router, useSearchParams } from "@solidjs/router"
 import { type Duration, Effect } from "effect"
 import {
   type Component,
+  createEffect,
   createMemo,
   createResource,
   createSignal,
@@ -50,11 +52,31 @@ const HomeRoute = lazy(() => import("@/pages/home"))
 const Session = lazy(() => import("@/pages/session"))
 const Loading = () => <div class="size-full" />
 
-const SessionRoute = () => (
-  <SessionProviders>
-    <Session />
-  </SessionProviders>
-)
+import { SessionGrid } from "./pages/session-grid"
+
+const SessionRoute = () => {
+  const [searchParams, setSearchParams] = useSearchParams<{ grid?: string }>()
+  const layout = useLayout()
+  const gridIds = createMemo(() => searchParams.grid ? searchParams.grid.split(",") : [])
+
+  createEffect(() => {
+    if (!layout.sidebar.gridMode() && searchParams.grid) {
+      setSearchParams({ grid: undefined })
+    }
+  })
+
+  return (
+    <Show when={layout.sidebar.gridMode() && (gridIds().length > 1 || (gridIds().length === 1 && gridIds()[0] === ""))} fallback={
+      <SessionProviders>
+        <Suspense fallback={<Loading />}>
+          <Session />
+        </Suspense>
+      </SessionProviders>
+    }>
+      <SessionGrid ids={gridIds()} />
+    </Show>
+  )
+}
 
 const SessionIndexRoute = () => <Navigate href="session" />
 
