@@ -45,6 +45,14 @@ export const TaskTool = Tool.define("task", async (ctx) => {
     description,
     parameters,
     async execute(params: z.infer<typeof parameters>, ctx) {
+      function getSubagentFailureMessage(result: MessageV2.WithParts) {
+        const info = result.info
+        if (info.role !== "assistant" || !info.error) return
+        if (info.error.name === "MessageAbortedError") return
+        const detail = info.error.data.message?.trim()
+        return detail ? `Sub-agent failed: ${detail}` : "Sub-agent failed"
+      }
+
       const config = await Config.get()
 
       // Skip permission check when user explicitly invoked via @ or command subtask
@@ -143,6 +151,9 @@ export const TaskTool = Tool.define("task", async (ctx) => {
         },
         parts: promptParts,
       })
+
+      const failure = getSubagentFailureMessage(result)
+      if (failure) throw new Error(failure)
 
       const text = result.parts.findLast((x) => x.type === "text")?.text ?? ""
 
