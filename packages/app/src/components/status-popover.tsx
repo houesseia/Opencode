@@ -14,6 +14,7 @@ import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { normalizeServerUrl, ServerConnection, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
+import { getFreeUsageSnapshot, setFreeUsageControl } from "@/utils/free-usage"
 import { useCheckServerHealth, type ServerHealth } from "@/utils/server-health"
 import { DialogSelectServer } from "./dialog-select-server"
 
@@ -191,6 +192,9 @@ export function StatusPopover() {
   const plugins = createMemo(() => sync.data.config.plugin ?? [])
   const pluginCount = createMemo(() => plugins().length)
   const pluginEmpty = createMemo(() => pluginEmptyMessage(language.t("dialog.plugins.empty"), "opencode.json"))
+  const [pluginDraft, setPluginDraft] = createSignal("")
+  const [pluginLoading, setPluginLoading] = createSignal(false)
+  const [usage, setUsage] = createStore(getFreeUsageSnapshot(sdk.directory))
   const overallHealthy = createMemo(() => {
     const serverHealthy = server.healthy() === true
     const anyMcpIssue = mcpNames().some((name) => {
@@ -200,6 +204,60 @@ export function StatusPopover() {
     return serverHealthy && !anyMcpIssue
   })
 
+  const savePlugins = async (plugin: string[]) => {
+    if (pluginLoading()) return
+    setPluginLoading(true)
+    return sdk.client.config
+      .update({
+        config: {
+          plugin,
+        },
+      })
+      .then((result) => {
+        if (result.data) sync.set("config", result.data)
+      })
+      .catch((err) =>
+        showToast({
+          variant: "error",
+          title: language.t("common.requestFailed"),
+          description: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      .finally(() => setPluginLoading(false))
+  }
+
+  const addPlugin = () => {
+    const value = pluginDraft().trim()
+    if (!value) return
+    const list = Array.from(new Set([...plugins(), value]))
+    if (list.length === plugins().length) {
+      setPluginDraft("")
+      return
+    }
+    setPluginDraft("")
+    return savePlugins(list)
+  }
+
+  const removePlugin = (value: string) => savePlugins(plugins().filter((item) => item !== value))
+
+  const refreshUsage = () => setUsage(reconcile(getFreeUsageSnapshot(sdk.directory)))
+
+  const setUsageEnabled = (value: boolean) => {
+    setUsage(reconcile(setFreeUsageControl(sdk.directory, { enabled: value })))
+  }
+
+  const setUsageLimit = (value: string) => {
+    const next = Number.parseInt(value, 10)
+    if (!Number.isFinite(next)) return
+    setUsage(reconcile(setFreeUsageControl(sdk.directory, { dailyLimit: next })))
+  }
+
+  createEffect(() => {
+    if (!shown()) return
+    refreshUsage()
+    const id = setInterval(refreshUsage, 1000)
+    onCleanup(() => clearInterval(id))
+  })
   return (
     <Popover
       open={shown()}
@@ -256,6 +314,10 @@ export function StatusPopover() {
             <Tabs.Trigger value="plugins" data-slot="tab" class="text-12-regular">
               {pluginCount() > 0 ? `${pluginCount()} ` : ""}
               {language.t("status.popover.tab.plugins")}
+            </Tabs.Trigger>
+            <Tabs.Trigger value="usage" data-slot="tab" class="text-12-regular">
+              {usage.enabled ? `${usage.remaining} ` : ""}
+              Usage
             </Tabs.Trigger>
           </Tabs.List>
 
@@ -413,6 +475,53 @@ export function StatusPopover() {
                     )}
                   </For>
                 </Show>
+              </div>
+            </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="usage">
+            <div class="flex flex-col px-2 pb-2">
+              <div class="flex flex-col p-3 bg-background-base rounded-sm min-h-14 gap-3">
+                <div class="flex items-center gap-2 w-full px-2 py-1">
+                  <div class="size-1.5 rounded-full shrink-0 bg-icon-success-base" />
+                  <span class="text-14-regular text-text-base flex-1">Enable free usage mode</span>
+                  <Switch checked={usage.enabled} onChange={setUsageEnabled} />
+                </div>
+                <div class="flex items-center gap-2 w-full px-2 py-1">
+                  <span class="text-13-regular text-text-weak w-16">Daily cap</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10000"
+                    value={usage.dailyLimit}
+                    disabled={!usage.enabled}
+                    onInput={(event) => setUsageLimit(event.currentTarget.value)}
+                    class="flex-1 bg-transparent text-14-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1 disabled:opacity-50"
+                  />
+                </div>
+                <div class="flex flex-col gap-1 px-2">
+                  <div class="flex items-center justify-between text-12-regular text-text-weak">
+                    <span>Today</span>
+                    <span>
+                      {usage.enabled ? `${usage.used}/${usage.dailyLimit}` : "Disabled"}
+                    </span>
+                  </div>
+                  <div class="h-1.5 w-full bg-surface-raised-base rounded-full overflow-hidden">
+                    <div
+                      classList={{
+                        "h-full transition-all": true,
+                        "bg-icon-success-base": !usage.blocked,
+                        "bg-icon-critical-base": usage.blocked,
+                      }}
+                      style={{
+                        width: `${usage.enabled ? Math.min(100, (usage.used / usage.dailyLimit) * 100) : 0}%`,
+                      }}
+                    />
+                  </div>
+                  <Show when={usage.blocked}>
+                    <span class="text-12-regular text-icon-critical-base">Daily limit reached</span>
+                  </Show>
+                </div>
               </div>
             </div>
           </Tabs.Content>
