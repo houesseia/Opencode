@@ -185,7 +185,9 @@ export namespace MCP {
       const config = cfg.mcp ?? {}
       const clients: Record<string, MCPClient> = {}
       const status: Record<string, Status> = {}
+      const serverInstructions: Record<string, string> = {}
 
+      // Discover all configured MCP servers
       await Promise.all(
         Object.entries(config).map(async ([key, mcp]) => {
           if (!isMcpConfigured(mcp)) {
@@ -206,12 +208,17 @@ export namespace MCP {
 
           if (result.mcpClient) {
             clients[key] = result.mcpClient
+            if (result.instructions) {
+              serverInstructions[key] = result.instructions
+            }
           }
         }),
       )
+
       return {
         status,
         clients,
+        serverInstructions,
       }
     },
     async (state) => {
@@ -316,6 +323,9 @@ export namespace MCP {
     }
     s.clients[name] = result.mcpClient
     s.status[name] = result.status
+    if (result.instructions) {
+      s.serverInstructions[name] = result.instructions
+    }
 
     return {
       status: s.status,
@@ -328,6 +338,7 @@ export namespace MCP {
       return {
         mcpClient: undefined,
         status: { status: "disabled" as const },
+        instructions: undefined,
       }
     }
 
@@ -500,6 +511,7 @@ export namespace MCP {
       return {
         mcpClient: undefined,
         status,
+        instructions: undefined,
       }
     }
 
@@ -519,6 +531,7 @@ export namespace MCP {
       }
       return {
         mcpClient: undefined,
+        instructions: undefined,
         status: {
           status: "failed" as const,
           error: "Failed to get tools",
@@ -526,10 +539,12 @@ export namespace MCP {
       }
     }
 
+    const instructions = mcpClient.getInstructions()?.trim() || undefined
     log.info("create() successfully created client", { key, toolCount: result.tools.length })
     return {
       mcpClient,
       status,
+      instructions,
     }
   }
 
@@ -550,6 +565,10 @@ export namespace MCP {
 
   export async function clients() {
     return state().then((state) => state.clients)
+  }
+
+  export async function serverInstructions() {
+    return state().then((state) => state.serverInstructions)
   }
 
   export async function connect(name: string) {
@@ -588,6 +607,9 @@ export namespace MCP {
         })
       }
       s.clients[name] = result.mcpClient
+      if (result.instructions) {
+        s.serverInstructions[name] = result.instructions
+      }
     }
   }
 
@@ -600,6 +622,7 @@ export namespace MCP {
       })
       delete s.clients[name]
     }
+    delete s.serverInstructions[name]
     s.status[name] = { status: "disabled" }
   }
 
