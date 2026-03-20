@@ -5,7 +5,6 @@ import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Popover } from "@opencode-ai/ui/popover"
 import { Switch } from "@opencode-ai/ui/switch"
 import { Tabs } from "@opencode-ai/ui/tabs"
-import { TextField } from "@opencode-ai/ui/text-field"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useNavigate } from "@solidjs/router"
 import { type Accessor, createEffect, createMemo, createSignal, For, type JSXElement, onCleanup, Show } from "solid-js"
@@ -204,11 +203,6 @@ export function StatusPopover() {
     return serverHealthy && !anyMcpIssue
   })
 
-  const refreshConfig = async () => {
-    const result = await sdk.client.config.get()
-    if (result.data) sync.set("config", result.data)
-  }
-
   const savePlugins = async (plugin: string[]) => {
     if (pluginLoading()) return
     setPluginLoading(true)
@@ -218,7 +212,9 @@ export function StatusPopover() {
           plugin,
         },
       })
-      .then(refreshConfig)
+      .then((result) => {
+        if (result.data) sync.set("config", result.data)
+      })
       .catch((err) =>
         showToast({
           variant: "error",
@@ -444,17 +440,16 @@ export function StatusPopover() {
             <div class="flex flex-col px-2 pb-2">
               <div class="flex flex-col p-3 bg-background-base rounded-sm min-h-14">
                 <div class="flex items-center gap-2 px-2 py-1 border-b border-border-weak-base mb-2">
-                  <TextField
-                    variant="ghost"
+                  <input
                     type="text"
                     value={pluginDraft()}
-                    onChange={setPluginDraft}
+                    onInput={(event) => setPluginDraft(event.currentTarget.value)}
                     placeholder="plugin package or file:// URL"
                     spellcheck={false}
                     autocorrect="off"
                     autocomplete="off"
                     autocapitalize="off"
-                    class="flex-1"
+                    class="flex-1 bg-transparent text-14-regular text-text-base outline-none placeholder:text-text-weak"
                     onKeyDown={(event: KeyboardEvent) => {
                       if (event.key !== "Enter") return
                       event.preventDefault()
