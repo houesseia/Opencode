@@ -59,9 +59,26 @@ export namespace SessionRetry {
   }
 
   export function retryable(error: ReturnType<NamedError["toObject"]>) {
+    const rateLimited = (input: string | undefined) => {
+      if (!input) return false
+      return /too many requests|rate[_\s-]?limit/i.test(input)
+    }
+    const quotaLimited = (input: string | undefined) => {
+      if (!input) return false
+      return /insufficient[_\s-]?quota|quota exceeded|freeusagelimiterror|usage_not_included/i.test(input)
+    }
+
     // context overflow errors should not be retried
     if (MessageV2.ContextOverflowError.isInstance(error)) return undefined
     if (MessageV2.APIError.isInstance(error)) {
+      if (
+        error.data.statusCode === 429 &&
+        !quotaLimited(error.data.message) &&
+        !quotaLimited(error.data.responseBody)
+      ) {
+        if (rateLimited(error.data.message) || rateLimited(error.data.responseBody)) return "Too Many Requests"
+        return error.data.message || "Too Many Requests"
+      }
       if (!error.data.isRetryable) return undefined
       if (error.data.responseBody?.includes("FreeUsageLimitError"))
         return `Free usage exceeded, add credits https://opencode.ai/zen`
