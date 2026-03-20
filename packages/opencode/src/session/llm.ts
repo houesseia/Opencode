@@ -65,20 +65,26 @@ export namespace LLM {
     ])
     const isCodex = provider.id === "openai" && auth?.type === "oauth"
 
-    const system = []
-    system.push(
-      [
-        // use agent prompt otherwise provider prompt
-        // For Codex sessions, skip SystemPrompt.provider() since it's sent via options.instructions
-        ...(input.agent.prompt ? [input.agent.prompt] : isCodex ? [] : SystemPrompt.provider(input.model)),
-        // any custom prompt passed into this call
-        ...input.system,
-        // any custom prompt from last user message
-        ...(input.user.system ? [input.user.system] : []),
-      ]
-        .filter((x) => x)
-        .join("\n"),
-    )
+    const system: string[] = []
+
+    // Part 1: Static agent/provider prompt (stable across all calls in a session)
+    const staticPrompt = [
+      ...(input.agent.prompt ? [input.agent.prompt] : isCodex ? [] : SystemPrompt.provider(input.model)),
+    ]
+      .filter((x) => x)
+      .join("\n")
+
+    if (staticPrompt) system.push(staticPrompt)
+
+    // Part 2: Dynamic content (environment, instructions, user system prompt)
+    const dynamicPrompt = [
+      ...input.system,
+      ...(input.user.system ? [input.user.system] : []),
+    ]
+      .filter((x) => x)
+      .join("\n")
+
+    if (dynamicPrompt) system.push(dynamicPrompt)
 
     const header = system[0]
     await Plugin.trigger(
