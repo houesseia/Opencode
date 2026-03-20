@@ -76,6 +76,8 @@ export namespace Session {
       share,
       revert,
       permission: row.permission ?? undefined,
+      teamID: row.team_id ?? undefined,
+      teamRole: row.team_role ?? undefined,
       time: {
         created: row.time_created,
         updated: row.time_updated,
@@ -102,6 +104,8 @@ export namespace Session {
       summary_diffs: info.summary?.diffs,
       revert: info.revert ?? null,
       permission: info.permission,
+      team_id: info.teamID,
+      team_role: info.teamRole,
       time_created: info.time.created,
       time_updated: info.time.updated,
       time_compacting: info.time.compacting,
@@ -149,6 +153,8 @@ export namespace Session {
         archived: z.number().optional(),
       }),
       permission: PermissionNext.Ruleset.optional(),
+      teamID: z.string().optional(),
+      teamRole: z.enum(["lead", "member"]).optional(),
       revert: z
         .object({
           messageID: MessageID.zod,
@@ -222,6 +228,8 @@ export namespace Session {
         parentID: SessionID.zod.optional(),
         title: z.string().optional(),
         permission: Info.shape.permission,
+        teamID: z.string().optional(),
+        teamRole: z.enum(["lead", "member"]).optional(),
         workspaceID: WorkspaceID.zod.optional(),
       })
       .optional(),
@@ -231,6 +239,8 @@ export namespace Session {
         directory: Instance.directory,
         title: input?.title,
         permission: input?.permission,
+        teamID: input?.teamID,
+        teamRole: input?.teamRole,
         workspaceID: input?.workspaceID,
       })
     },
@@ -301,6 +311,8 @@ export namespace Session {
     workspaceID?: WorkspaceID
     directory: string
     permission?: PermissionNext.Ruleset
+    teamID?: string
+    teamRole?: "lead" | "member"
   }) {
     const result: Info = {
       id: SessionID.descending(input.id),
@@ -312,6 +324,8 @@ export namespace Session {
       parentID: input.parentID,
       title: input.title ?? createDefaultTitle(!!input.parentID),
       permission: input.permission,
+      teamID: input.teamID,
+      teamRole: input.teamRole,
       time: {
         created: Date.now(),
         updated: Date.now(),
@@ -665,21 +679,39 @@ export namespace Session {
     const project = Instance.project
     try {
       const session = await get(sessionID)
+      log.info("removing session", { sessionID, title: session.title })
       for (const child of await children(sessionID)) {
         await remove(child.id)
       }
       await unshare(sessionID).catch(() => {})
+
+      // 在删除 session 前，先清理 team 相关表中的外键引用
+      const { TeamTaskTable } = await import("@/team/team-task.sql")
+      const { TeamMessageTable } = await import("@/team/team-message.sql")
+
+      Database.use((db) => {
+        // 将 assigned_to 设置为 null
+        db.update(TeamTaskTable).set({ assigned_to: null }).where(eq(TeamTaskTable.assigned_to, sessionID)).run()
+        // 将 to_session_id 设置为 null
+        db.update(TeamMessageTable)
+          .set({ to_session_id: null })
+          .where(eq(TeamMessageTable.to_session_id, sessionID))
+          .run()
+      })
+
       // CASCADE delete handles messages and parts automatically
       Database.use((db) => {
         db.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
-        Database.effect(() =>
-          Bus.publish(Event.Deleted, {
-            info: session,
-          }),
-        )
       })
+      // Publish event after successful deletion
+      await Bus.publish(Event.Deleted, {
+        info: session,
+      })
+      log.info("session removed", { sessionID })
     } catch (e) {
-      log.error(e)
+      log.error("failed to remove session", { sessionID, error: String(e) })
+      // Re-throw to allow caller to handle the error
+      throw e
     }
   })
 

@@ -150,6 +150,8 @@ import type {
   SessionUpdateErrors,
   SessionUpdateResponses,
   SubtaskPartInput,
+  TeamTasksErrors,
+  TeamTasksResponses,
   TextPartInput,
   ToolIdsErrors,
   ToolIdsResponses,
@@ -1295,6 +1297,8 @@ export class Session2 extends HeyApiClient {
       parentID?: string
       title?: string
       permission?: PermissionRuleset
+      teamID?: string
+      teamRole?: "lead" | "member"
       workspaceID?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -1309,6 +1313,8 @@ export class Session2 extends HeyApiClient {
             { in: "body", key: "parentID" },
             { in: "body", key: "title" },
             { in: "body", key: "permission" },
+            { in: "body", key: "teamID" },
+            { in: "body", key: "teamRole" },
             { in: "body", key: "workspaceID" },
           ],
         },
@@ -2375,6 +2381,38 @@ export class Permission extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<PermissionListResponses, unknown, ThrowOnError>({
       url: "/permission",
+      ...options,
+      ...params,
+    })
+  }
+}
+
+export class Team extends HeyApiClient {
+  /**
+   * List team tasks
+   *
+   * Get a list of all tasks for a specific team.
+   */
+  public tasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      teamID: string
+      directory?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "teamID" },
+            { in: "query", key: "directory" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<TeamTasksResponses, TeamTasksErrors, ThrowOnError>({
+      url: "/team/{teamID}/tasks",
       ...options,
       ...params,
     })
@@ -3959,6 +3997,11 @@ export class OpencodeClient extends HeyApiClient {
   private _permission?: Permission
   get permission(): Permission {
     return (this._permission ??= new Permission({ client: this.client }))
+  }
+
+  private _team?: Team
+  get team(): Team {
+    return (this._team ??= new Team({ client: this.client }))
   }
 
   private _question?: Question

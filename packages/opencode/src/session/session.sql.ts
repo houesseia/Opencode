@@ -32,6 +32,8 @@ export const SessionTable = sqliteTable(
     summary_diffs: text({ mode: "json" }).$type<Snapshot.FileDiff[]>(),
     revert: text({ mode: "json" }).$type<{ messageID: MessageID; partID?: PartID; snapshot?: string; diff?: string }>(),
     permission: text({ mode: "json" }).$type<PermissionNext.Ruleset>(),
+    team_id: text(),
+    team_role: text().$type<"lead" | "member">(),
     ...Timestamps,
     time_compacting: integer(),
     time_archived: integer(),
@@ -40,6 +42,7 @@ export const SessionTable = sqliteTable(
     index("session_project_idx").on(table.project_id),
     index("session_workspace_idx").on(table.workspace_id),
     index("session_parent_idx").on(table.parent_id),
+    index("session_team_idx").on(table.team_id),
   ],
 )
 

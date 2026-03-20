@@ -2,4 +2,7 @@ export { AccountTable, AccountStateTable, ControlAccountTable } from "../account
 export { ProjectTable } from "../project/project.sql"
 export { SessionTable, MessageTable, PartTable, TodoTable, PermissionTable } from "../session/session.sql"
 export { SessionShareTable } from "../share/share.sql"
+export { TeamTable } from "../team/team.sql"
+export { TeamTaskTable } from "../team/team-task.sql"
+export { TeamMessageTable } from "../team/team-message.sql"
 export { WorkspaceTable } from "../control-plane/workspace.sql"

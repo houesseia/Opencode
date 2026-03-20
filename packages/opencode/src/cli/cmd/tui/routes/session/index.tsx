@@ -29,7 +29,15 @@ import {
   RGBA,
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "@tui/component/prompt"
-import type { AssistantMessage, Part, ToolPart, UserMessage, TextPart, ReasoningPart } from "@opencode-ai/sdk/v2"
+import type {
+  AssistantMessage,
+  Part,
+  ToolPart,
+  UserMessage,
+  TextPart,
+  ReasoningPart,
+  TeamTasksResponse,
+} from "@opencode-ai/sdk/v2"
 import { useLocal } from "@tui/context/local"
 import { Locale } from "@/util/locale"
 import type { Tool } from "@/tool/tool"
@@ -62,6 +70,7 @@ import { DialogTimeline } from "./dialog-timeline"
 import { DialogForkFromTimeline } from "./dialog-fork-from-timeline"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
 import { Sidebar } from "./sidebar"
+import { TeamTasksPanel } from "../../component/team-tasks-panel"
 import { Flag } from "@/flag/flag"
 import { LANGUAGE_EXTENSIONS } from "@/lsp/language"
 import parsers from "../../../../../../parsers-config.ts"
@@ -159,6 +168,7 @@ export function Session() {
   const [diffWrapMode] = kv.signal<"word" | "none">("diff_wrap_mode", "word")
   const [animationsEnabled, setAnimationsEnabled] = kv.signal("animations_enabled", true)
   const [showGenericToolOutput, setShowGenericToolOutput] = kv.signal("generic_tool_output_visibility", false)
+  const [teamTasksVisible, setTeamTasksVisible] = createSignal(false)
 
   const wide = createMemo(() => dimensions().width > 120)
   const sidebarVisible = createMemo(() => {
@@ -202,6 +212,27 @@ export function Session() {
         })
         return navigate({ type: "home" })
       })
+  })
+
+  // Load team tasks when session has a team
+  createEffect(() => {
+    const teamID = session()?.teamID
+    if (teamID && !sync.data.team_task[teamID]) {
+      sdk.client.team
+        ?.tasks?.({ teamID })
+        .then((x) => {
+          if (x.data) sync.set("team_task", teamID, x.data)
+        })
+        .catch((e) => console.error("Failed to load team tasks", { teamID, error: e }))
+    }
+  })
+
+  // Auto-show team tasks panel when session is a team lead
+  createEffect(() => {
+    const s = session()
+    if (s?.teamID && s?.teamRole === "lead") {
+      setTeamTasksVisible(true)
+    }
   })
 
   const toast = useToast()
@@ -332,18 +363,24 @@ export function Session() {
     }
   }
 
-  function moveChild(direction: number) {
-    if (children().length === 1) return
+  const teamMembers = createMemo(() => {
+    const tid = session()?.teamID
+    if (!tid) return []
+    return sync.data.session
+      .filter((x) => x.teamID === tid)
+      .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  })
 
-    const sessions = children().filter((x) => !!x.parentID)
-    let next = sessions.findIndex((x) => x.id === session()?.id) + direction
-
-    if (next >= sessions.length) next = 0
-    if (next < 0) next = sessions.length - 1
-    if (sessions[next]) {
+  function moveTeam(direction: number) {
+    const members = teamMembers()
+    if (members.length <= 1) return
+    let next = members.findIndex((x) => x.id === session()?.id) + direction
+    if (next >= members.length) next = 0
+    if (next < 0) next = members.length - 1
+    if (members[next]) {
       navigate({
         type: "session",
-        sessionID: sessions[next].id,
+        sessionID: members[next].id,
       })
     }
   }
@@ -976,6 +1013,42 @@ export function Session() {
         dialog.clear()
       }),
     },
+    {
+      title: "Next team member",
+      value: "team.next",
+      keybind: "team_cycle",
+      category: "Team",
+      hidden: true,
+      enabled: !!session()?.teamID,
+      onSelect: (dialog) => {
+        moveTeam(1)
+        dialog.clear()
+      },
+    },
+    {
+      title: "Previous team member",
+      value: "team.prev",
+      keybind: "team_cycle_reverse",
+      category: "Team",
+      hidden: true,
+      enabled: !!session()?.teamID,
+      onSelect: (dialog) => {
+        moveTeam(-1)
+        dialog.clear()
+      },
+    },
+    {
+      title: teamTasksVisible() ? "Hide team tasks" : "Show team tasks",
+      value: "session.toggle.team_tasks",
+      keybind: "team_tasks",
+      category: "Team",
+      hidden: !session()?.teamID,
+      enabled: !!session()?.teamID,
+      onSelect: (dialog) => {
+        setTeamTasksVisible((prev) => !prev)
+        dialog.clear()
+      },
+    },
   ])
 
   const revertInfo = createMemo(() => session()?.revert)
@@ -1050,6 +1123,9 @@ export function Session() {
           <Show when={session()}>
             <Show when={showHeader() && (!sidebarVisible() || !wide())}>
               <Header />
+            </Show>
+            <Show when={teamTasksVisible() && session()?.teamID}>
+              <TeamTasksPanel teamID={session()!.teamID!} />
             </Show>
             <scrollbox
               ref={(r) => (scroll = r)}

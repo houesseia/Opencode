@@ -17,6 +17,7 @@ import type {
   ProviderListResponse,
   ProviderAuthMethod,
   VcsInfo,
+  TeamTasksResponse,
 } from "@opencode-ai/sdk/v2"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useSDK } from "@tui/context/sdk"
@@ -74,6 +75,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       formatter: FormatterStatus[]
       vcs: VcsInfo | undefined
       path: Path
+      team_task: {
+        [teamID: string]: TeamTasksResponse
+      }
       workspaceList: Workspace[]
     }>({
       provider_next: {
@@ -102,10 +106,21 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       formatter: [],
       vcs: undefined,
       path: { state: "", config: "", worktree: "", directory: "" },
+      team_task: {},
       workspaceList: [],
     })
 
     const sdk = useSDK()
+
+    // Helper to refresh team tasks
+    const refreshTeamTasks = (teamID: string) => {
+      sdk.client.team
+        ?.tasks?.({ teamID })
+        .then((x) => {
+          if (x.data) setStore("team_task", teamID, x.data)
+        })
+        .catch((e) => Log.Default.error("Failed to load team tasks", { teamID, error: e }))
+    }
 
     async function syncWorkspaces() {
       const result = await sdk.client.experimental.workspace.list().catch(() => undefined)
@@ -347,6 +362,22 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
 
         case "vcs.branch.updated": {
           setStore("vcs", { branch: event.properties.branch })
+          break
+        }
+
+        case "team.task.completed": {
+          refreshTeamTasks(event.properties.teamID)
+          break
+        }
+
+        default: {
+          // Handle team.task.created and team.task.claimed events
+          // These have the same structure as team.task.completed
+          const type = event.type as string
+          if (type === "team.task.created" || type === "team.task.claimed") {
+            const props = event.properties as { teamID: string }
+            refreshTeamTasks(props.teamID)
+          }
           break
         }
       }
