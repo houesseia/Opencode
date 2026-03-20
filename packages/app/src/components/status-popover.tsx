@@ -5,7 +5,7 @@ import { Popover } from "@opencode-ai/ui/popover"
 import { Switch } from "@opencode-ai/ui/switch"
 import { Tabs } from "@opencode-ai/ui/tabs"
 import { showToast } from "@opencode-ai/ui/toast"
-import { useNavigate } from "@solidjs/router"
+import { useNavigate, useParams } from "@solidjs/router"
 import { type Accessor, createEffect, createMemo, createSignal, For, type JSXElement, onCleanup, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { ServerHealthIndicator, ServerRow } from "@/components/server/server-row"
@@ -14,7 +14,8 @@ import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { normalizeServerUrl, ServerConnection, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
-import { getFreeUsageSnapshot, setFreeUsageControl } from "@/utils/free-usage"
+import { useProviders } from "@/hooks/use-providers"
+import { getProviderUsage, setProviderLimit } from "@/utils/provider-usage"
 import { useCheckServerHealth, type ServerHealth } from "@/utils/server-health"
 import { DialogSelectServer } from "./dialog-select-server"
 
@@ -171,6 +172,8 @@ export function StatusPopover() {
   const dialog = useDialog()
   const language = useLanguage()
   const navigate = useNavigate()
+  const params = useParams()
+  const providers = useProviders()
 
   const [shown, setShown] = createSignal(false)
   const servers = createMemo(() => {
@@ -192,9 +195,16 @@ export function StatusPopover() {
   const plugins = createMemo(() => sync.data.config.plugin ?? [])
   const pluginCount = createMemo(() => plugins().length)
   const pluginEmpty = createMemo(() => pluginEmptyMessage(language.t("dialog.plugins.empty"), "opencode.json"))
-  const [pluginDraft, setPluginDraft] = createSignal("")
-  const [pluginLoading, setPluginLoading] = createSignal(false)
-  const [usage, setUsage] = createStore(getFreeUsageSnapshot(sdk.directory))
+  const [usageTick, setUsageTick] = createSignal(0)
+  const connected = createMemo(() => providers.connected())
+  const usage = createMemo(() => {
+    usageTick()
+    return getProviderUsage(
+      sdk.directory,
+      connected().map((item) => item.id),
+      params.id,
+    )
+  })
   const overallHealthy = createMemo(() => {
     const serverHealthy = server.healthy() === true
     const anyMcpIssue = mcpNames().some((name) => {
@@ -204,58 +214,22 @@ export function StatusPopover() {
     return serverHealthy && !anyMcpIssue
   })
 
-  const savePlugins = async (plugin: string[]) => {
-    if (pluginLoading()) return
-    setPluginLoading(true)
-    return sdk.client.config
-      .update({
-        config: {
-          plugin,
-        },
-      })
-      .then((result) => {
-        if (result.data) sync.set("config", result.data)
-      })
-      .catch((err) =>
-        showToast({
-          variant: "error",
-          title: language.t("common.requestFailed"),
-          description: err instanceof Error ? err.message : String(err),
-        }),
-      )
-      .finally(() => setPluginLoading(false))
+  const name = (id: string) => {
+    const item = connected().find((row) => row.id === id)
+    return item?.name ?? id
   }
 
-  const addPlugin = () => {
-    const value = pluginDraft().trim()
-    if (!value) return
-    const list = Array.from(new Set([...plugins(), value]))
-    if (list.length === plugins().length) {
-      setPluginDraft("")
-      return
-    }
-    setPluginDraft("")
-    return savePlugins(list)
-  }
-
-  const removePlugin = (value: string) => savePlugins(plugins().filter((item) => item !== value))
-
-  const refreshUsage = () => setUsage(reconcile(getFreeUsageSnapshot(sdk.directory)))
-
-  const setUsageEnabled = (value: boolean) => {
-    setUsage(reconcile(setFreeUsageControl(sdk.directory, { enabled: value })))
-  }
-
-  const setUsageLimit = (value: string) => {
+  const saveLimit = (id: string, key: "weekly" | "session", value: string) => {
     const next = Number.parseInt(value, 10)
-    if (!Number.isFinite(next)) return
-    setUsage(reconcile(setFreeUsageControl(sdk.directory, { dailyLimit: next })))
+    if (key === "weekly") setProviderLimit(sdk.directory, id, { weekly: Number.isFinite(next) ? next : 0 })
+    if (key === "session") setProviderLimit(sdk.directory, id, { session: Number.isFinite(next) ? next : 0 })
+    setUsageTick((value) => value + 1)
   }
 
   createEffect(() => {
     if (!shown()) return
-    refreshUsage()
-    const id = setInterval(refreshUsage, 1000)
+    setUsageTick((value) => value + 1)
+    const id = setInterval(() => setUsageTick((value) => value + 1), 1000)
     onCleanup(() => clearInterval(id))
   })
   return (
@@ -316,7 +290,7 @@ export function StatusPopover() {
               {language.t("status.popover.tab.plugins")}
             </Tabs.Trigger>
             <Tabs.Trigger value="usage" data-slot="tab" class="text-12-regular">
-              {usage.enabled ? `${usage.remaining} ` : ""}
+              {connected().length > 0 ? `${connected().length} ` : ""}
               Usage
             </Tabs.Trigger>
           </Tabs.List>
@@ -482,46 +456,49 @@ export function StatusPopover() {
           <Tabs.Content value="usage">
             <div class="flex flex-col px-2 pb-2">
               <div class="flex flex-col p-3 bg-background-base rounded-sm min-h-14 gap-3">
-                <div class="flex items-center gap-2 w-full px-2 py-1">
-                  <div class="size-1.5 rounded-full shrink-0 bg-icon-success-base" />
-                  <span class="text-14-regular text-text-base flex-1">Enable free usage mode</span>
-                  <Switch checked={usage.enabled} onChange={setUsageEnabled} />
-                </div>
-                <div class="flex items-center gap-2 w-full px-2 py-1">
-                  <span class="text-13-regular text-text-weak w-16">Daily cap</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10000"
-                    value={usage.dailyLimit}
-                    disabled={!usage.enabled}
-                    onInput={(event) => setUsageLimit(event.currentTarget.value)}
-                    class="flex-1 bg-transparent text-14-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1 disabled:opacity-50"
-                  />
-                </div>
-                <div class="flex flex-col gap-1 px-2">
-                  <div class="flex items-center justify-between text-12-regular text-text-weak">
-                    <span>Today</span>
-                    <span>
-                      {usage.enabled ? `${usage.used}/${usage.dailyLimit}` : "Disabled"}
-                    </span>
-                  </div>
-                  <div class="h-1.5 w-full bg-surface-raised-base rounded-full overflow-hidden">
-                    <div
-                      classList={{
-                        "h-full transition-all": true,
-                        "bg-icon-success-base": !usage.blocked,
-                        "bg-icon-critical-base": usage.blocked,
-                      }}
-                      style={{
-                        width: `${usage.enabled ? Math.min(100, (usage.used / usage.dailyLimit) * 100) : 0}%`,
-                      }}
-                    />
-                  </div>
-                  <Show when={usage.blocked}>
-                    <span class="text-12-regular text-icon-critical-base">Daily limit reached</span>
-                  </Show>
-                </div>
+                <Show
+                  when={usage().length > 0}
+                  fallback={<div class="text-14-regular text-text-base text-center my-auto">No connected providers</div>}
+                >
+                  <For each={usage()}>
+                    {(item) => (
+                      <div class="flex flex-col gap-2 w-full px-2 py-2 border-b border-border-weak-base last:border-b-0">
+                        <div class="flex items-center justify-between">
+                          <span class="text-14-regular text-text-base truncate">{name(item.id)}</span>
+                          <span class="text-12-regular text-text-weak">{item.id}</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                          <span class="text-12-regular text-text-weak w-14">Weekly</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100000"
+                            value={item.weekly.limit}
+                            onInput={(event) => saveLimit(item.id, "weekly", event.currentTarget.value)}
+                            class="w-20 bg-transparent text-12-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1"
+                          />
+                          <span class="text-12-regular text-text-weak">
+                            {item.weekly.used}/{item.weekly.limit > 0 ? item.weekly.limit : "-"}
+                          </span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                          <span class="text-12-regular text-text-weak w-14">Session</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100000"
+                            value={item.session.limit}
+                            onInput={(event) => saveLimit(item.id, "session", event.currentTarget.value)}
+                            class="w-20 bg-transparent text-12-regular text-text-base outline-none border border-border-weak-base rounded-md px-2 py-1"
+                          />
+                          <span class="text-12-regular text-text-weak">
+                            {item.session.used}/{item.session.limit > 0 ? item.session.limit : "-"}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </Show>
               </div>
             </div>
           </Tabs.Content>
