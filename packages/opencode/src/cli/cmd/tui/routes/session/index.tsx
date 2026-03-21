@@ -1156,6 +1156,7 @@ export function Session() {
                     </Match>
                     <Match when={message.role === "assistant"}>
                       <AssistantMessage
+                        index={index()}
                         last={lastAssistant()?.id === message.id}
                         message={message as AssistantMessage}
                         parts={sync.data.part[message.id] ?? []}
@@ -1324,7 +1325,7 @@ function UserMessage(props: {
   )
 }
 
-function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; last: boolean }) {
+function AssistantMessage(props: { index: number; message: AssistantMessage; parts: Part[]; last: boolean }) {
   const local = useLocal()
   const { theme } = useTheme()
   const sync = useSync()
@@ -1334,12 +1335,35 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     return props.message.finish && !["tool-calls", "unknown"].includes(props.message.finish)
   })
 
-  const duration = createMemo(() => {
-    if (!final()) return 0
-    if (!props.message.time.completed) return 0
-    const user = messages().find((x) => x.role === "user" && x.id === props.message.parentID)
-    if (!user || !user.time) return 0
-    return props.message.time.completed - user.time.created
+  const stats = createMemo(() => {
+    // if (!final() || !props.message.time.completed) return null
+
+    const list = messages()
+    const stats = {
+      duration: 0,
+      tps: [] as number[],
+    }
+
+    for (let i = props.index; i >= 0; i--) {
+      const msg = list[i]
+
+      if (msg.id === props.message.parentID && msg.role === "user") {
+        stats.duration = (props.message.time.completed ?? Date.now()) - msg.time.created
+        return {
+          duration: (props.message.time.completed ?? Date.now()) - msg.time.created,
+          tps: stats.tps.reduce((sum, x) => sum + x, 0) / stats.tps.length,
+        }
+      }
+      if (msg.role === "assistant") {
+        if (msg.tokens.output && msg.time.started && msg.time.streamed) {
+          const duration = msg.time.streamed - msg.time.started
+          const tps = msg.tokens.output / (duration / 1000)
+          stats.tps.push(tps)
+        }
+      }
+    }
+
+    return null
   })
 
   const keybind = useKeybind()
@@ -1399,8 +1423,14 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
               </span>{" "}
               <span style={{ fg: theme.text }}>{Locale.titlecase(props.message.mode)}</span>
               <span style={{ fg: theme.textMuted }}> · {props.message.modelID}</span>
-              <Show when={duration()}>
-                <span style={{ fg: theme.textMuted }}> · {Locale.duration(duration())}</span>
+              <Show when={stats()}>
+                {(s) => (
+                  <span style={{ fg: theme.textMuted }}>
+                    {" "}
+                    · {Locale.duration(s().duration)}
+                    <Show when={s().tps > 0}> · {s().tps.toFixed(0)} tok/s</Show>
+                  </span>
+                )}
               </Show>
               <Show when={props.message.error?.name === "MessageAbortedError"}>
                 <span style={{ fg: theme.textMuted }}> · interrupted</span>
