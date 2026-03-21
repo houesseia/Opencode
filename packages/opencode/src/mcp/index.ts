@@ -8,6 +8,8 @@ import {
   CallToolResultSchema,
   type Tool as MCPToolDef,
   ToolListChangedNotificationSchema,
+  ResourceUpdatedNotificationSchema,
+  ResourceListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { Config } from "../config/config"
 import { Log } from "../util/log"
@@ -52,6 +54,21 @@ export namespace MCP {
     z.object({
       mcpName: z.string(),
       url: z.string(),
+    }),
+  )
+
+  export const ResourceUpdated = BusEvent.define(
+    "mcp.resource.updated",
+    z.object({
+      server: z.string(),
+      uri: z.string(),
+    }),
+  )
+
+  export const ResourceListChanged = BusEvent.define(
+    "mcp.resource.list.changed",
+    z.object({
+      server: z.string(),
     }),
   )
 
@@ -115,6 +132,45 @@ export namespace MCP {
       log.info("tools list changed notification received", { server: serverName })
       Bus.publish(ToolsChanged, { server: serverName })
     })
+
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, async (notification) => {
+      const uri = notification.params.uri
+      log.info("resource updated notification received", { server: serverName, uri })
+      Bus.publish(ResourceUpdated, { server: serverName, uri })
+    })
+
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
+      log.info("resource list changed notification received", { server: serverName })
+      Bus.publish(ResourceListChanged, { server: serverName })
+      // Subscribe to any newly listed resources
+      if (supportsSubscriptions(client)) {
+        const s = await state()
+        const existing = s.subscriptions.get(serverName) ?? new Set()
+        const listed = await client.listResources().catch((e) => {
+          log.warn("failed to list resources after list changed", { server: serverName, error: e instanceof Error ? e.message : String(e) })
+          return undefined
+        })
+        listed?.resources
+          .filter((r) => !existing.has(r.uri))
+          .forEach((r) => {
+            existing.add(r.uri)
+            client
+              .subscribeResource({ uri: r.uri })
+              .then(() => {
+                log.info("subscribed to new resource", { server: serverName, uri: r.uri })
+              })
+              .catch((e) => {
+                existing.delete(r.uri)
+                log.error("failed to subscribe to new resource", { server: serverName, uri: r.uri, error: e instanceof Error ? e.message : String(e) })
+              })
+          })
+        if (existing.size > 0) s.subscriptions.set(serverName, existing)
+      }
+    })
+  }
+
+  function supportsSubscriptions(client: MCPClient): boolean {
+    return client.getServerCapabilities()?.resources?.subscribe === true
   }
 
   // Convert MCP tool definition to AI SDK Tool type
@@ -209,9 +265,44 @@ export namespace MCP {
           }
         }),
       )
+      const subscriptionMap = new Map<string, Set<string>>()
+
+      // Auto-subscribe to all resources for servers that support subscriptions
+      await Promise.all(
+        Object.entries(clients)
+          .filter(([key]) => status[key]?.status === "connected" && supportsSubscriptions(clients[key]))
+          .map(async ([key, client]) => {
+            const mcp = config[key]
+            const cfg = isMcpConfigured(mcp) && mcp.subscriptions ? mcp.subscriptions : []
+            const listed = await client.listResources().catch((e) => {
+              log.warn("failed to list resources for auto-subscribe", { key, error: e instanceof Error ? e.message : String(e) })
+              return undefined
+            })
+            const uris = new Set([...cfg, ...(listed?.resources.map((r) => r.uri) ?? [])])
+            if (uris.size === 0) return
+            uris.forEach((uri) => {
+              client
+                .subscribeResource({ uri })
+                .then(() => {
+                  log.info("auto-subscribed to resource", { key, uri })
+                })
+                .catch((e) => {
+                  uris.delete(uri)
+                  log.error("failed to auto-subscribe to resource", {
+                    key,
+                    uri,
+                    error: e instanceof Error ? e.message : String(e),
+                  })
+                })
+            })
+            subscriptionMap.set(key, uris)
+          }),
+      )
+
       return {
         status,
         clients,
+        subscriptions: subscriptionMap,
       }
     },
     async (state) => {
@@ -588,6 +679,38 @@ export namespace MCP {
         })
       }
       s.clients[name] = result.mcpClient
+
+      // Re-subscribe: merge previous subscriptions, config URIs, and freshly listed resources
+      if (supportsSubscriptions(result.mcpClient)) {
+        const cfg = isMcpConfigured(mcp) && mcp.subscriptions ? mcp.subscriptions : []
+        const listed = await result.mcpClient.listResources().catch((e) => {
+          log.warn("failed to list resources on reconnect", { name, error: e instanceof Error ? e.message : String(e) })
+          return undefined
+        })
+        const tracked = new Set([
+          ...(s.subscriptions.get(name) ?? []),
+          ...cfg,
+          ...(listed?.resources.map((r) => r.uri) ?? []),
+        ])
+        if (tracked.size > 0) {
+          tracked.forEach((uri) => {
+            result.mcpClient!
+              .subscribeResource({ uri })
+              .then(() => {
+                log.info("re-subscribed to resource", { name, uri })
+              })
+              .catch((e) => {
+                tracked.delete(uri)
+                log.error("failed to re-subscribe to resource", {
+                  name,
+                  uri,
+                  error: e instanceof Error ? e.message : String(e),
+                })
+              })
+          })
+          s.subscriptions.set(name, tracked)
+        }
+      }
     }
   }
 
@@ -600,6 +723,7 @@ export namespace MCP {
       })
       delete s.clients[name]
     }
+    s.subscriptions.delete(name)
     s.status[name] = { status: "disabled" }
   }
 
@@ -720,7 +844,7 @@ export namespace MCP {
     const client = clientsSnapshot[clientName]
 
     if (!client) {
-      log.warn("client not found for prompt", {
+      log.warn("client not found for resource", {
         clientName: clientName,
       })
       return undefined
@@ -731,7 +855,7 @@ export namespace MCP {
         uri: resourceUri,
       })
       .catch((e) => {
-        log.error("failed to get prompt from MCP server", {
+        log.error("failed to read resource from MCP server", {
           clientName: clientName,
           resourceUri: resourceUri,
           error: e.message,
@@ -739,7 +863,91 @@ export namespace MCP {
         return undefined
       })
 
+    // Auto-subscribe to the resource for update notifications (fire-and-forget)
+    if (result) {
+      subscribe(clientName, resourceUri).catch(() => {})
+    }
+
     return result
+  }
+
+  export async function subscribe(clientName: string, uri: string): Promise<boolean> {
+    const client = (await clients())[clientName]
+
+    if (!client) {
+      log.warn("client not found for subscription", { clientName })
+      return false
+    }
+
+    if (!supportsSubscriptions(client)) {
+      log.debug("server does not support resource subscriptions", { clientName })
+      return false
+    }
+
+    const s = await state()
+    if (s.subscriptions.get(clientName)?.has(uri)) {
+      return true // already subscribed
+    }
+
+    return client
+      .subscribeResource({ uri })
+      .then(() => {
+        if (!s.subscriptions.has(clientName)) {
+          s.subscriptions.set(clientName, new Set())
+        }
+        s.subscriptions.get(clientName)!.add(uri)
+        log.info("subscribed to resource", { clientName, uri })
+        return true
+      })
+      .catch((e) => {
+        log.error("failed to subscribe to resource", {
+          clientName,
+          uri,
+          error: e instanceof Error ? e.message : String(e),
+        })
+        return false
+      })
+  }
+
+  export async function unsubscribe(clientName: string, uri: string): Promise<boolean> {
+    const client = (await clients())[clientName]
+    const s = await state()
+
+    // Remove from tracking regardless of whether the server call succeeds
+    s.subscriptions.get(clientName)?.delete(uri)
+
+    if (!client) {
+      log.warn("client not found for unsubscription", { clientName })
+      return false
+    }
+
+    if (!supportsSubscriptions(client)) {
+      return true // already removed from tracking above
+    }
+
+    return client
+      .unsubscribeResource({ uri })
+      .then(() => {
+        log.info("unsubscribed from resource", { clientName, uri })
+        return true
+      })
+      .catch((e) => {
+        log.error("failed to unsubscribe from resource", {
+          clientName,
+          uri,
+          error: e instanceof Error ? e.message : String(e),
+        })
+        return false
+      })
+  }
+
+  export async function subscriptions(): Promise<Record<string, string[]>> {
+    const s = await state()
+    return Object.fromEntries(
+      [...s.subscriptions]
+        .filter(([, uris]) => uris.size > 0)
+        .map(([server, uris]) => [server, [...uris]]),
+    )
   }
 
   /**
