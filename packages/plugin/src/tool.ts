@@ -31,6 +31,8 @@ export function tool<Args extends z.ZodRawShape>(input: {
   args: Args
   execute(args: z.infer<z.ZodObject<Args>>, context: ToolContext): Promise<string>
 }) {
+  // Keep runtime shape minimal: custom tool loaders normalize/validate `args`.
+  // This helper primarily exists for TypeScript inference and shared `tool.schema`.
   return input
 }
 tool.schema = z
