@@ -1,17 +1,20 @@
-import { createEffect, createMemo, Match, on, onCleanup, Switch } from "solid-js"
+import { createEffect, createMemo, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Dynamic } from "solid-js/web"
 import type { FileSearchHandle } from "@opencode-ai/ui/file"
 import { useFileComponent } from "@opencode-ai/ui/context/file"
 import { cloneSelectedLineRange, previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
 import { createLineCommentController } from "@opencode-ai/ui/line-comment-annotations"
+import { SelectionToolbar, useTextSelection, getTextSelectionLines } from "@opencode-ai/ui/selection-toolbar"
 import { sampledChecksum } from "@opencode-ai/util/encode"
 import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Tabs } from "@opencode-ai/ui/tabs"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { showToast } from "@opencode-ai/ui/toast"
+import { Markdown } from "@opencode-ai/ui/markdown"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
+import { MarkdownViewToggle, type MarkdownViewMode } from "@/components/markdown-view-toggle"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
 import { usePrompt } from "@/context/prompt"
@@ -64,6 +67,8 @@ export function FileTabContent(props: { tab: string }) {
     pathFromTab: file.pathFromTab,
     normalizeTab: (tab) => (tab.startsWith("file://") ? file.tab(tab) : tab),
   }).activeFileTab
+
+  const textSelection = useTextSelection()
 
   let scroll: HTMLDivElement | undefined
   let scrollFrame: number | undefined
@@ -165,6 +170,20 @@ export function FileTabContent(props: { tab: string }) {
     openedComment: null as string | null,
     commenting: null as SelectedLineRange | null,
     selected: null as SelectedLineRange | null,
+  })
+
+  const isMarkdown = createMemo(() => {
+    const p = path()
+    if (!p) return false
+    return p.endsWith(".md") || p.endsWith(".markdown")
+  })
+
+  const [mdViewMode, setMdViewMode] = createStore<Record<string, MarkdownViewMode>>({})
+
+  const currentMdMode = createMemo(() => {
+    const p = path()
+    if (!p) return "rendered"
+    return mdViewMode[p] ?? "rendered"
   })
 
   const syncSelected = (range: SelectedLineRange | null) => {
@@ -389,47 +408,68 @@ export function FileTabContent(props: { tab: string }) {
 
   const renderFile = (source: string) => (
     <div class="relative overflow-hidden pb-40">
-      <Dynamic
-        component={fileComponent}
-        mode="text"
-        file={{
-          name: path() ?? "",
-          contents: source,
-          cacheKey: cacheKey(),
-        }}
-        enableLineSelection
-        enableHoverUtility
-        selectedLines={activeSelection()}
-        commentedLines={commentedLines()}
-        onRendered={() => {
-          queueRestore()
-        }}
-        annotations={commentsUi.annotations()}
-        renderAnnotation={commentsUi.renderAnnotation}
-        renderHoverUtility={commentsUi.renderHoverUtility}
-        onLineSelected={(range: SelectedLineRange | null) => {
-          commentsUi.onLineSelected(range)
-        }}
-        onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
-        onLineSelectionEnd={(range: SelectedLineRange | null) => {
-          commentsUi.onLineSelectionEnd(range)
-        }}
-        search={search}
-        class="select-text"
-        media={{
-          mode: "auto",
-          path: path(),
-          current: state()?.content,
-          onLoad: queueRestore,
-          onError: (args: { kind: "image" | "audio" | "svg" }) => {
-            if (args.kind !== "svg") return
-            showToast({
-              variant: "error",
-              title: language.t("toast.file.loadFailed.title"),
-            })
-          },
-        }}
-      />
+      <Show when={isMarkdown()}>
+        <div class="absolute top-2 right-4 z-10">
+          <MarkdownViewToggle
+            mode={currentMdMode()}
+            onChange={(mode) => {
+              const p = path()
+              if (p) setMdViewMode(p, mode)
+            }}
+          />
+        </div>
+      </Show>
+
+      <Show
+        when={isMarkdown() && currentMdMode() === "rendered"}
+        fallback={
+          <Dynamic
+            component={fileComponent}
+            mode="text"
+            file={{
+              name: path() ?? "",
+              contents: source,
+              cacheKey: cacheKey(),
+            }}
+            enableLineSelection
+            enableHoverUtility
+            selectedLines={activeSelection()}
+            commentedLines={commentedLines()}
+            onRendered={() => {
+              queueRestore()
+            }}
+            annotations={commentsUi.annotations()}
+            renderAnnotation={commentsUi.renderAnnotation}
+            renderHoverUtility={commentsUi.renderHoverUtility}
+            onLineSelected={(range: SelectedLineRange | null) => {
+              commentsUi.onLineSelected(range)
+            }}
+            onLineNumberSelectionEnd={commentsUi.onLineNumberSelectionEnd}
+            onLineSelectionEnd={(range: SelectedLineRange | null) => {
+              commentsUi.onLineSelectionEnd(range)
+            }}
+            search={search}
+            class="select-text"
+            media={{
+              mode: "auto",
+              path: path(),
+              current: state()?.content,
+              onLoad: queueRestore,
+              onError: (args: { kind: "image" | "audio" | "svg" }) => {
+                if (args.kind !== "svg") return
+                showToast({
+                  variant: "error",
+                  title: language.t("toast.file.loadFailed.title"),
+                })
+              },
+            }}
+          />
+        }
+      >
+        <div class="pt-10 px-4">
+          <Markdown text={source} cacheKey={cacheKey()} />
+        </div>
+      </Show>
     </div>
   )
 
@@ -451,6 +491,18 @@ export function FileTabContent(props: { tab: string }) {
           <Match when={state()?.error}>{(err) => <div class="px-6 py-4 text-text-weak">{err()}</div>}</Match>
         </Switch>
       </ScrollView>
+      <Show when={textSelection.position()}>
+        <SelectionToolbar
+          position={textSelection.position()!}
+          onAddComment={() => {
+            const lines = getTextSelectionLines()
+            if (lines) {
+              commentsUi.note.openDraft(lines)
+            }
+          }}
+          onClose={textSelection.clearSelection}
+        />
+      </Show>
     </Tabs.Content>
   )
 }

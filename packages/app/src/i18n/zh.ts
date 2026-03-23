@@ -496,6 +496,7 @@ export const dict = {
   "home.empty.title": "没有最近项目",
   "home.empty.description": "通过打开本地项目开始使用",
 
+  "session.backToChat": "回到聊天",
   "session.tab.session": "会话",
   "session.tab.review": "审查",
   "session.tab.context": "上下文",
@@ -927,4 +928,9 @@ export const dict = {
   "error.childStore.persistedProjectIconCreateFailed": "创建持久化项目图标失败",
   "error.childStore.storeCreateFailed": "创建存储失败",
   "terminal.connectionLost.abnormalClose": "WebSocket 异常关闭：{{code}}",
+
+  "fileTree.addToConversation": "添加到对话",
+
+  "markdown.view.rendered": "渲染",
+  "markdown.view.source": "源码",
 } satisfies Partial<Record<Keys, string>>

@@ -1,6 +1,9 @@
 import { useFile } from "@/context/file"
 import { encodeFilePath } from "@/context/file/path"
+import { useLanguage } from "@/context/language"
+import { usePrompt } from "@/context/prompt"
 import { Collapsible } from "@opencode-ai/ui/collapsible"
+import { ContextMenu } from "@opencode-ai/ui/context-menu"
 import { FileIcon } from "@opencode-ai/ui/file-icon"
 import { Icon } from "@opencode-ai/ui/icon"
 import {
@@ -108,20 +111,61 @@ const withFileDragImage = (event: DragEvent) => {
   setTimeout(() => document.body.removeChild(image), 0)
 }
 
-const FileTreeNode = (
-  p: ParentProps &
-    ComponentProps<"div"> &
-    ComponentProps<"button"> & {
-      node: FileNode
-      level: number
-      active?: string
-      nodeClass?: string
-      draggable: boolean
-      kinds?: ReadonlyMap<string, Kind>
-      marks?: Set<string>
-      as?: "div" | "button"
-    },
-) => {
+type FileTreeItemProps = ParentProps &
+  ComponentProps<"div"> &
+  ComponentProps<"button"> & {
+    node: FileNode
+    level: number
+    active?: string
+    nodeClass?: string
+    draggable: boolean
+    kinds?: ReadonlyMap<string, Kind>
+    marks?: Set<string>
+    as?: "div" | "button"
+  }
+
+function FileTreeItemWithContextMenu(props: FileTreeItemProps & { onFileClick?: (file: FileNode) => void }) {
+  const prompt = usePrompt()
+  const t = useLanguage().t
+
+  const handleAddToContext = () => {
+    prompt.context.add({ type: "file", path: props.node.path })
+  }
+
+  return (
+    <ContextMenu>
+      <ContextMenu.Trigger asChild>
+        <FileTreeNode
+          node={props.node}
+          level={props.level}
+          active={props.active}
+          nodeClass={props.nodeClass}
+          draggable={props.draggable}
+          kinds={props.kinds}
+          marks={props.marks}
+          as={props.as}
+          type={props.as === "button" ? "button" : undefined}
+          onClick={() => props.onFileClick?.(props.node)}
+        >
+          {props.children}
+        </FileTreeNode>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content class="min-w-36 p-1 bg-surface-raised-base border border-border-base rounded-lg shadow-lg">
+          <ContextMenu.Item
+            class="flex items-center gap-2 px-3 py-2 text-13-regular text-text-strong rounded-md cursor-pointer hover:bg-surface-raised-base-hover outline-none"
+            onSelect={handleAddToContext}
+          >
+            <Icon name="plus" size="small" class="text-icon-weak" />
+            {t("fileTree.addToConversation")}
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu>
+  )
+}
+
+const FileTreeNode = (p: FileTreeItemProps) => {
   const [local, rest] = splitProps(p, [
     "node",
     "level",
@@ -452,7 +496,7 @@ export default function FileTree(props: {
                 </Collapsible>
               </Match>
               <Match when={node.type === "file"}>
-                <FileTreeNode
+                <FileTreeItemWithContextMenu
                   node={node}
                   level={level}
                   active={props.active}
@@ -461,8 +505,7 @@ export default function FileTree(props: {
                   kinds={kinds()}
                   marks={marks()}
                   as="button"
-                  type="button"
-                  onClick={() => props.onFileClick?.(node)}
+                  onFileClick={props.onFileClick}
                 >
                   <div class="w-4 shrink-0" />
                   <Switch>
@@ -496,7 +539,7 @@ export default function FileTree(props: {
                       </span>
                     </Match>
                   </Switch>
-                </FileTreeNode>
+                </FileTreeItemWithContextMenu>
               </Match>
             </Switch>
           )

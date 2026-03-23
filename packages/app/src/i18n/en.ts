@@ -519,6 +519,7 @@ export const dict = {
   "home.empty.title": "No recent projects",
   "home.empty.description": "Get started by opening a local project",
 
+  "session.backToChat": "Back to chat",
   "session.tab.session": "Session",
   "session.tab.review": "Review",
   "session.tab.context": "Context",
@@ -945,4 +946,9 @@ export const dict = {
   "workspace.reset.archived.one": "1 session will be archived.",
   "workspace.reset.archived.many": "{{count}} sessions will be archived.",
   "workspace.reset.note": "This will reset the workspace to match the default branch.",
+
+  "fileTree.addToConversation": "Add to conversation",
+
+  "markdown.view.rendered": "Rendered",
+  "markdown.view.source": "Source",
 }
