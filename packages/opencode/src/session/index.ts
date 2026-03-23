@@ -32,6 +32,8 @@ import { Permission } from "@/permission"
 import { Global } from "@/global"
 import type { LanguageModelV2Usage } from "@ai-sdk/provider"
 import { iife } from "@/util/iife"
+import { Path } from "@/path/path"
+import { PrettyPath } from "@/path/schema"
 
 export namespace Session {
   const log = Log.create({ service: "session" })
@@ -50,6 +52,7 @@ export namespace Session {
   }
 
   type SessionRow = typeof SessionTable.$inferSelect
+  type SessionInsert = typeof SessionTable.$inferInsert
 
   export function fromRow(row: SessionRow): Info {
     const summary =
@@ -68,7 +71,7 @@ export namespace Session {
       slug: row.slug,
       projectID: row.project_id,
       workspaceID: row.workspace_id ?? undefined,
-      directory: row.directory,
+      directory: Path.truecaseSync(row.directory),
       parentID: row.parent_id ?? undefined,
       title: row.title,
       version: row.version,
@@ -85,14 +88,14 @@ export namespace Session {
     }
   }
 
-  export function toRow(info: Info) {
+  export function toRow(info: Info): SessionInsert {
     return {
       id: info.id,
       project_id: info.projectID,
       workspace_id: info.workspaceID,
       parent_id: info.parentID,
       slug: info.slug,
-      directory: info.directory,
+      directory: Path.truecaseSync(info.directory),
       title: info.title,
       version: info.version,
       share_url: info.share?.url,
@@ -125,7 +128,7 @@ export namespace Session {
       slug: z.string(),
       projectID: ProjectID.zod,
       workspaceID: WorkspaceID.zod.optional(),
-      directory: z.string(),
+      directory: PrettyPath.zod,
       parentID: SessionID.zod.optional(),
       summary: z
         .object({
@@ -167,7 +170,7 @@ export namespace Session {
     .object({
       id: ProjectID.zod,
       name: z.string().optional(),
-      worktree: z.string(),
+      worktree: PrettyPath.zod,
     })
     .meta({
       ref: "ProjectSummary",
@@ -179,7 +182,9 @@ export namespace Session {
   }).meta({
     ref: "GlobalSession",
   })
-  export type GlobalInfo = z.output<typeof GlobalInfo>
+  export type GlobalInfo = Omit<z.output<typeof GlobalInfo>, "project"> & {
+    project: ProjectInfo | null
+  }
 
   export const Event = {
     Created: BusEvent.define(
@@ -299,15 +304,16 @@ export namespace Session {
     title?: string
     parentID?: SessionID
     workspaceID?: WorkspaceID
-    directory: string
+    directory: PrettyPath
     permission?: Permission.Ruleset
   }) {
+    const dir = await Path.truecase(input.directory)
     const result: Info = {
       id: SessionID.descending(input.id),
       slug: Slug.create(),
       version: Installation.VERSION,
       projectID: Instance.project.id,
-      directory: input.directory,
+      directory: dir,
       workspaceID: input.workspaceID,
       parentID: input.parentID,
       title: input.title ?? createDefaultTitle(!!input.parentID),
@@ -547,12 +553,13 @@ export namespace Session {
   }) {
     const project = Instance.project
     const conditions = [eq(SessionTable.project_id, project.id)]
+    const dir = input?.directory ? Path.truecaseSync(input.directory) : undefined
+    if (dir) {
+      conditions.push(eq(SessionTable.directory, dir))
+    }
 
     if (WorkspaceContext.workspaceID) {
       conditions.push(eq(SessionTable.workspace_id, WorkspaceContext.workspaceID))
-    }
-    if (input?.directory) {
-      conditions.push(eq(SessionTable.directory, input.directory))
     }
     if (input?.roots) {
       conditions.push(isNull(SessionTable.parent_id))
@@ -566,15 +573,14 @@ export namespace Session {
 
     const limit = input?.limit ?? 100
 
-    const rows = Database.use((db) =>
-      db
+    const rows = Database.use((db) => {
+      const query = db
         .select()
         .from(SessionTable)
         .where(and(...conditions))
         .orderBy(desc(SessionTable.time_updated))
-        .limit(limit)
-        .all(),
-    )
+      return query.limit(limit).all()
+    })
     for (const row of rows) {
       yield fromRow(row)
     }
@@ -590,10 +596,11 @@ export namespace Session {
     archived?: boolean
   }) {
     const conditions: SQL[] = []
-
-    if (input?.directory) {
-      conditions.push(eq(SessionTable.directory, input.directory))
+    const dir = input?.directory ? Path.truecaseSync(input.directory) : undefined
+    if (dir) {
+      conditions.push(eq(SessionTable.directory, dir))
     }
+
     if (input?.roots) {
       conditions.push(isNull(SessionTable.parent_id))
     }
@@ -620,7 +627,8 @@ export namespace Session {
               .from(SessionTable)
               .where(and(...conditions))
           : db.select().from(SessionTable)
-      return query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id)).limit(limit).all()
+      const sort = query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+      return sort.limit(limit).all()
     })
 
     const ids = [...new Set(rows.map((row) => row.project_id))]
@@ -638,7 +646,7 @@ export namespace Session {
         projects.set(item.id, {
           id: item.id,
           name: item.name ?? undefined,
-          worktree: item.worktree,
+          worktree: item.worktree === "/" ? item.worktree : Path.truecaseSync(item.worktree),
         })
       }
     }

@@ -3,6 +3,7 @@ import { $ } from "bun"
 import path from "path"
 import fs from "fs/promises"
 import { File } from "../../src/file"
+import { Path } from "../../src/path/path"
 import { Instance } from "../../src/project/instance"
 import { Filesystem } from "../../src/util/filesystem"
 import { tmpdir } from "../fixture/fixture"
@@ -631,8 +632,21 @@ describe("file/index Filesystem patterns", () => {
           const nodes = await File.list("sub")
           expect(nodes.length).toBe(2)
           expect(nodes.map((n) => n.name).sort()).toEqual(["a.txt", "b.txt"])
-          // Paths should be relative to project root (normalize for Windows)
-          expect(nodes[0].path.replaceAll("\\", "/").startsWith("sub/")).toBe(true)
+          expect(nodes.every((n) => n.path.startsWith("sub/"))).toBe(true)
+        },
+      })
+    })
+
+    test("returns repo-normalized paths for nested entries", async () => {
+      await using tmp = await tmpdir({ git: true })
+      await fs.mkdir(path.join(tmp.path, "src"))
+      await fs.writeFile(path.join(tmp.path, "src", "main.ts"), "", "utf-8")
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const nodes = await File.list()
+          expect(String(nodes.find((n) => n.name === "src")?.path)).toBe("src")
         },
       })
     })
@@ -673,8 +687,10 @@ describe("file/index Filesystem patterns", () => {
       await fs.writeFile(path.join(tmp.path, "utils.ts"), "utils", "utf-8")
       await fs.writeFile(path.join(tmp.path, "readme.md"), "readme", "utf-8")
       await fs.mkdir(path.join(tmp.path, "src"))
+      await fs.mkdir(path.join(tmp.path, "src", ".cache"))
       await fs.mkdir(path.join(tmp.path, ".hidden"))
       await fs.writeFile(path.join(tmp.path, "src", "main.ts"), "main", "utf-8")
+      await fs.writeFile(path.join(tmp.path, "src", ".cache", "tmp.ts"), "tmp", "utf-8")
       await fs.writeFile(path.join(tmp.path, ".hidden", "secret.ts"), "secret", "utf-8")
       return tmp
     }
@@ -715,9 +731,8 @@ describe("file/index Filesystem patterns", () => {
 
           const result = await File.search({ query: "", type: "directory" })
           expect(result.length).toBeGreaterThan(0)
-          // Find first hidden dir index
-          const firstHidden = result.findIndex((d) => d.split("/").some((p) => p.startsWith(".") && p.length > 1))
-          const lastVisible = result.findLastIndex((d) => !d.split("/").some((p) => p.startsWith(".") && p.length > 1))
+          const firstHidden = result.findIndex((d) => Path.hidden(d))
+          const lastVisible = result.findLastIndex((d) => !Path.hidden(d))
           if (firstHidden >= 0 && lastVisible >= 0) {
             expect(firstHidden).toBeGreaterThan(lastVisible)
           }
@@ -802,6 +817,21 @@ describe("file/index Filesystem patterns", () => {
       })
     })
 
+    test("query with a hidden prefix keeps hidden results first", async () => {
+      await using tmp = await setupSearchableRepo()
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          await File.init()
+
+          const result = await File.search({ query: "src/.", type: "directory" })
+          expect(result.length).toBeGreaterThan(0)
+          expect(result[0]).toContain("src/.cache")
+        },
+      })
+    })
+
     test("search refreshes after init when files change", async () => {
       await using tmp = await setupSearchableRepo()
 
@@ -814,7 +844,7 @@ describe("file/index Filesystem patterns", () => {
           await fs.writeFile(path.join(tmp.path, "fresh.ts"), "fresh", "utf-8")
 
           const result = await File.search({ query: "fresh", type: "file" })
-          expect(result).toContain("fresh.ts")
+          expect(result).toContain(Path.repo("fresh.ts"))
         },
       })
     })
@@ -895,7 +925,7 @@ describe("file/index Filesystem patterns", () => {
         fn: async () => {
           await File.init()
           const results = await File.search({ query: "a.ts", type: "file" })
-          expect(results).toContain("a.ts")
+          expect(results).toContain(Path.repo("a.ts"))
           const results2 = await File.search({ query: "b.ts", type: "file" })
           expect(results2).not.toContain("b.ts")
         },
@@ -906,7 +936,7 @@ describe("file/index Filesystem patterns", () => {
         fn: async () => {
           await File.init()
           const results = await File.search({ query: "b.ts", type: "file" })
-          expect(results).toContain("b.ts")
+          expect(results).toContain(Path.repo("b.ts"))
           const results2 = await File.search({ query: "a.ts", type: "file" })
           expect(results2).not.toContain("a.ts")
         },
@@ -922,7 +952,7 @@ describe("file/index Filesystem patterns", () => {
         fn: async () => {
           await File.init()
           const results = await File.search({ query: "before", type: "file" })
-          expect(results).toContain("before.ts")
+          expect(results).toContain(Path.repo("before.ts"))
         },
       })
 
@@ -936,7 +966,7 @@ describe("file/index Filesystem patterns", () => {
         fn: async () => {
           await File.init()
           const results = await File.search({ query: "after", type: "file" })
-          expect(results).toContain("after.ts")
+          expect(results).toContain(Path.repo("after.ts"))
           const stale = await File.search({ query: "before", type: "file" })
           expect(stale).not.toContain("before.ts")
         },

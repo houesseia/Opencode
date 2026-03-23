@@ -1,9 +1,9 @@
-import path from "path"
-import os from "os"
 import { Global } from "../global"
 import { Filesystem } from "../util/filesystem"
 import { Config } from "../config/config"
+import { Path } from "../path/path"
 import { Instance } from "../project/instance"
+import type { PathKey, PrettyPath } from "@/path/schema"
 import { Flag } from "@/flag/flag"
 import { Log } from "../util/log"
 import { Glob } from "../util/glob"
@@ -20,11 +20,11 @@ const FILES = [
 function globalFiles() {
   const files = []
   if (Flag.OPENCODE_CONFIG_DIR) {
-    files.push(path.join(Flag.OPENCODE_CONFIG_DIR, "AGENTS.md"))
+    files.push(Path.pretty("AGENTS.md", { cwd: Flag.OPENCODE_CONFIG_DIR }))
   }
-  files.push(path.join(Global.Path.config, "AGENTS.md"))
+  files.push(Path.pretty("AGENTS.md", { cwd: Global.Path.config }))
   if (!Flag.OPENCODE_DISABLE_CLAUDE_CODE_PROMPT) {
-    files.push(path.join(os.homedir(), ".claude", "CLAUDE.md"))
+    files.push(Path.expand("~/.claude/CLAUDE.md"))
   }
   return files
 }
@@ -45,17 +45,17 @@ async function resolveRelative(instruction: string): Promise<string[]> {
 export namespace InstructionPrompt {
   const state = Instance.state(() => {
     return {
-      claims: new Map<string, Set<string>>(),
+      claims: new Map<string, Set<PathKey>>(),
     }
   })
 
-  function isClaimed(messageID: string, filepath: string) {
+  function isClaimed(messageID: string, filepath: PathKey) {
     const claimed = state().claims.get(messageID)
     if (!claimed) return false
     return claimed.has(filepath)
   }
 
-  function claim(messageID: string, filepath: string) {
+  function claim(messageID: string, filepath: PathKey) {
     const current = state()
     let claimed = current.claims.get(messageID)
     if (!claimed) {
@@ -71,14 +71,14 @@ export namespace InstructionPrompt {
 
   export async function systemPaths() {
     const config = await Config.get()
-    const paths = new Set<string>()
+    const paths = new Set<PrettyPath>()
 
     if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
       for (const file of FILES) {
         const matches = await Filesystem.findUp(file, Instance.directory, Instance.worktree)
         if (matches.length > 0) {
           matches.forEach((p) => {
-            paths.add(path.resolve(p))
+            paths.add(Path.pretty(p))
           })
           break
         }
@@ -87,7 +87,7 @@ export namespace InstructionPrompt {
 
     for (const file of globalFiles()) {
       if (await Filesystem.exists(file)) {
-        paths.add(path.resolve(file))
+        paths.add(Path.pretty(file))
         break
       }
     }
@@ -95,18 +95,17 @@ export namespace InstructionPrompt {
     if (config.instructions) {
       for (let instruction of config.instructions) {
         if (instruction.startsWith("https://") || instruction.startsWith("http://")) continue
-        if (instruction.startsWith("~/")) {
-          instruction = path.join(os.homedir(), instruction.slice(2))
-        }
-        const matches = path.isAbsolute(instruction)
-          ? await Glob.scan(path.basename(instruction), {
-              cwd: path.dirname(instruction),
+        instruction = Path.expand(instruction)
+        const file = Path.isAbsolute(instruction) ? Path.pretty(instruction) : undefined
+        const matches = file
+          ? await Glob.scan(Path.repoName(file), {
+              cwd: Path.parent(file),
               absolute: true,
               include: "file",
             }).catch(() => [])
           : await resolveRelative(instruction)
         matches.forEach((p) => {
-          paths.add(path.resolve(p))
+          paths.add(Path.pretty(p))
         })
       }
     }
@@ -142,7 +141,7 @@ export namespace InstructionPrompt {
   }
 
   export function loaded(messages: MessageV2.WithParts[]) {
-    const paths = new Set<string>()
+    const paths = new Set<PathKey>()
     for (const msg of messages) {
       for (const part of msg.parts) {
         if (part.type === "tool" && part.tool === "read" && part.state.status === "completed") {
@@ -150,7 +149,7 @@ export namespace InstructionPrompt {
           const loaded = part.state.metadata?.loaded
           if (!loaded || !Array.isArray(loaded)) continue
           for (const p of loaded) {
-            if (typeof p === "string") paths.add(p)
+            if (typeof p === "string") paths.add(Path.key(p))
           }
         }
       }
@@ -160,31 +159,33 @@ export namespace InstructionPrompt {
 
   export async function find(dir: string) {
     for (const file of FILES) {
-      const filepath = path.resolve(path.join(dir, file))
+      const filepath = Path.pretty(file, { cwd: dir })
       if (await Filesystem.exists(filepath)) return filepath
     }
   }
 
-  export async function resolve(messages: MessageV2.WithParts[], filepath: string, messageID: string) {
-    const system = await systemPaths()
+  export async function resolve(messages: MessageV2.WithParts[], filepath: PrettyPath, messageID: string) {
+    const system = new Set(Array.from(await systemPaths(), (item) => Path.key(item)))
     const already = loaded(messages)
-    const results: { filepath: string; content: string }[] = []
+    const results: { filepath: PrettyPath; content: string }[] = []
 
-    const target = path.resolve(filepath)
-    let current = path.dirname(target)
-    const root = path.resolve(Instance.directory)
+    const target = Path.truecaseSync(filepath)
+    const targetKey = Path.key(target)
+    const root = Path.truecaseSync(Instance.directory)
+    const rootKey = Path.key(root)
 
-    while (current.startsWith(root) && current !== root) {
-      const found = await find(current)
+    for (const dir of Path.up(Path.parent(target), { stop: root })) {
+      if (Path.key(dir) === rootKey) break
+      const found = await find(dir)
+      if (!found) continue
+      const hit = Path.truecaseSync(found)
+      const hitKey = Path.key(hit)
 
-      if (found && found !== target && !system.has(found) && !already.has(found) && !isClaimed(messageID, found)) {
-        claim(messageID, found)
-        const content = await Filesystem.readText(found).catch(() => undefined)
-        if (content) {
-          results.push({ filepath: found, content: "Instructions from: " + found + "\n" + content })
-        }
-      }
-      current = path.dirname(current)
+      if (hitKey === targetKey || system.has(hitKey) || already.has(hitKey) || isClaimed(messageID, hitKey)) continue
+      claim(messageID, hitKey)
+      const content = await Filesystem.readText(hit).catch(() => undefined)
+      if (!content) continue
+      results.push({ filepath: Path.pretty(hit), content: "Instructions from: " + hit + "\n" + content })
     }
 
     return results

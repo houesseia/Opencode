@@ -1,12 +1,31 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { type Accessor, batch, createEffect, createMemo, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
+import { type WorkspacePath, workspacePathKey } from "@/context/file/path"
 import { Persist, persisted } from "@/utils/persist"
+import { migrateServerState } from "@/utils/persist-path"
 import { useCheckServerHealth } from "@/utils/server-health"
 
-type StoredProject = { worktree: string; expanded: boolean }
+type StoredProject = { worktree: WorkspacePath; expanded: boolean }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
 const HEALTH_POLL_INTERVAL_MS = 10_000
+
+function projectIndex(list: StoredProject[], worktree: WorkspacePath) {
+  const key = workspacePathKey(worktree)
+  return list.findIndex((item) => workspacePathKey(item.worktree) === key)
+}
+
+function upsertProject(list: StoredProject[], worktree: WorkspacePath) {
+  const index = projectIndex(list, worktree)
+  if (index === -1) return [{ worktree, expanded: true }, ...list]
+
+  const current = list[index]
+  if (current?.worktree === worktree && current.expanded) return list
+
+  const next = [...list]
+  next[index] = { ...current, worktree, expanded: true }
+  return next
+}
 
 export function normalizeServerUrl(input: string) {
   const trimmed = input.trim()
@@ -98,11 +117,11 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const checkServerHealth = useCheckServerHealth()
 
     const [store, setStore, _, ready] = persisted(
-      Persist.global("server", ["server.v3"]),
+      { ...Persist.global("server", ["server.v3"]), migrate: migrateServerState },
       createStore({
         list: [] as StoredServer[],
         projects: {} as Record<string, StoredProject[]>,
-        lastProject: {} as Record<string, string>,
+        lastProject: {} as Record<string, WorkspacePath>,
       }),
     )
 
@@ -208,6 +227,14 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
 
     const origin = createMemo(() => projectsKey(state.active))
     const projectsList = createMemo(() => store.projects[origin()] ?? [])
+    const projects = () => {
+      const key = origin()
+      if (!key) return
+      return {
+        key,
+        list: store.projects[key] ?? [],
+      }
+    }
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
@@ -237,54 +264,49 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       remove,
       projects: {
         list: projectsList,
-        open(directory: string) {
-          const key = origin()
-          if (!key) return
-          const current = store.projects[key] ?? []
-          if (current.find((x) => x.worktree === directory)) return
-          setStore("projects", key, [{ worktree: directory, expanded: true }, ...current])
+        open(directory: WorkspacePath) {
+          const current = projects()
+          if (!current) return
+          setStore("projects", current.key, upsertProject(current.list, directory))
         },
-        close(directory: string) {
-          const key = origin()
-          if (!key) return
-          const current = store.projects[key] ?? []
+        close(directory: WorkspacePath) {
+          const current = projects()
+          if (!current) return
+          const id = workspacePathKey(directory)
           setStore(
             "projects",
-            key,
-            current.filter((x) => x.worktree !== directory),
+            current.key,
+            current.list.filter((item) => workspacePathKey(item.worktree) !== id),
           )
         },
-        expand(directory: string) {
-          const key = origin()
-          if (!key) return
-          const current = store.projects[key] ?? []
-          const index = current.findIndex((x) => x.worktree === directory)
-          if (index !== -1) setStore("projects", key, index, "expanded", true)
+        expand(directory: WorkspacePath) {
+          const current = projects()
+          if (!current) return
+          const index = projectIndex(current.list, directory)
+          if (index !== -1) setStore("projects", current.key, index, "expanded", true)
         },
-        collapse(directory: string) {
-          const key = origin()
-          if (!key) return
-          const current = store.projects[key] ?? []
-          const index = current.findIndex((x) => x.worktree === directory)
-          if (index !== -1) setStore("projects", key, index, "expanded", false)
+        collapse(directory: WorkspacePath) {
+          const current = projects()
+          if (!current) return
+          const index = projectIndex(current.list, directory)
+          if (index !== -1) setStore("projects", current.key, index, "expanded", false)
         },
-        move(directory: string, toIndex: number) {
-          const key = origin()
-          if (!key) return
-          const current = store.projects[key] ?? []
-          const fromIndex = current.findIndex((x) => x.worktree === directory)
+        move(directory: WorkspacePath, toIndex: number) {
+          const current = projects()
+          if (!current) return
+          const fromIndex = projectIndex(current.list, directory)
           if (fromIndex === -1 || fromIndex === toIndex) return
-          const result = [...current]
+          const result = [...current.list]
           const [item] = result.splice(fromIndex, 1)
           result.splice(toIndex, 0, item)
-          setStore("projects", key, result)
+          setStore("projects", current.key, result)
         },
         last() {
           const key = origin()
           if (!key) return
           return store.lastProject[key]
         },
-        touch(directory: string) {
+        touch(directory: WorkspacePath) {
           const key = origin()
           if (!key) return
           setStore("lastProject", key, directory)

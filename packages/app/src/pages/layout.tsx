@@ -16,6 +16,7 @@ import { useNavigate, useParams } from "@solidjs/router"
 import { useLayout, LocalProject } from "@/context/layout"
 import { useGlobalSync } from "@/context/global-sync"
 import { Persist, persisted } from "@/utils/persist"
+import { migrateLayoutPageState } from "@/utils/persist-path"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { decode64 } from "@/utils/base64"
 import { ResizeHandle } from "@opencode-ai/ui/resize-handle"
@@ -35,6 +36,7 @@ import { useProviders } from "@/hooks/use-providers"
 import { showToast, Toast, toaster } from "@opencode-ai/ui/toast"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { clearWorkspaceTerminals } from "@/context/terminal"
+import { workspacePathKey, type WorkspaceKey, type WorkspacePath } from "@/context/file/path"
 import { dropSessionCaches, pickSessionCacheEvictions } from "@/context/global-sync/session-cache"
 import {
   clearSessionPrefetchInflight,
@@ -72,9 +74,10 @@ import {
   displayName,
   effectiveWorkspaceOrder,
   errorMessage,
+  findProjectByDirectory,
   latestRootSession,
   sortedRootSessions,
-  workspaceKey,
+  workspaceEqual,
 } from "./layout/helpers"
 import {
   collectNewSessionDeepLinks,
@@ -92,17 +95,35 @@ import {
 import { ProjectDragOverlay, SortableProject, type ProjectSidebarContext } from "./layout/sidebar-project"
 import { SidebarContent } from "./layout/sidebar-shell"
 
+type StoredRoute = {
+  directory: WorkspacePath
+  id: string
+  at: number
+}
+
+function mergeWorkspaceOrder(root: WorkspacePath, list: WorkspacePath[]) {
+  const seen = new Set<WorkspaceKey>([workspacePathKey(root)])
+  const out: WorkspacePath[] = []
+
+  for (const directory of list) {
+    const id = workspacePathKey(directory)
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push(directory)
+  }
+
+  return out
+}
+
 export default function Layout(props: ParentProps) {
   const [store, setStore, , ready] = persisted(
-    Persist.global("layout.page", ["layout.page.v1"]),
+    { ...Persist.global("layout.page", ["layout.page.v1"]), migrate: migrateLayoutPageState },
     createStore({
-      lastProjectSession: {} as { [directory: string]: { directory: string; id: string; at: number } },
-      activeProject: undefined as string | undefined,
-      activeWorkspace: undefined as string | undefined,
-      workspaceOrder: {} as Record<string, string[]>,
-      workspaceName: {} as Record<string, string>,
+      lastProjectSession: {} as Record<WorkspaceKey, StoredRoute>,
+      workspaceOrder: {} as Record<WorkspaceKey, WorkspacePath[]>,
+      workspaceName: {} as Record<WorkspaceKey, string>,
       workspaceBranchName: {} as Record<string, Record<string, string>>,
-      workspaceExpanded: {} as Record<string, boolean>,
+      workspaceExpanded: {} as Record<WorkspaceKey, boolean>,
       gettingStartedDismissed: false,
     }),
   )
@@ -151,20 +172,24 @@ export default function Layout(props: ParentProps) {
 
   const [state, setState] = createStore({
     autoselect: !initialDirectory,
-    busyWorkspaces: {} as Record<string, boolean>,
+    busyWorkspaces: {} as Record<WorkspaceKey, boolean>,
+    drag: {
+      project: undefined as WorkspacePath | undefined,
+      workspace: undefined as WorkspacePath | undefined,
+    },
     hoverSession: undefined as string | undefined,
-    hoverProject: undefined as string | undefined,
+    hoverProject: undefined as WorkspacePath | undefined,
     scrollSessionKey: undefined as string | undefined,
     nav: undefined as HTMLElement | undefined,
     sortNow: Date.now(),
     sizing: false,
-    peek: undefined as string | undefined,
+    peek: undefined as WorkspacePath | undefined,
     peeked: false,
   })
 
   const editor = createInlineEditorController()
-  const setBusy = (directory: string, value: boolean) => {
-    const key = workspaceKey(directory)
+  const setBusy = (directory: WorkspacePath, value: boolean) => {
+    const key = workspacePathKey(directory)
     if (value) {
       setState("busyWorkspaces", key, true)
       return
@@ -176,7 +201,7 @@ export default function Layout(props: ParentProps) {
       }),
     )
   }
-  const isBusy = (directory: string) => !!state.busyWorkspaces[workspaceKey(directory)]
+  const isBusy = (directory: WorkspacePath) => !!state.busyWorkspaces[workspacePathKey(directory)]
   const navLeave = { current: undefined as number | undefined }
   const sortNow = () => state.sortNow
   let sizet: number | undefined
@@ -223,7 +248,7 @@ export default function Layout(props: ParentProps) {
 
   const sidebarHovering = createMemo(() => !layout.sidebar.opened() && state.hoverProject !== undefined)
   const sidebarExpanded = createMemo(() => layout.sidebar.opened() || sidebarHovering())
-  const setHoverProject = (value: string | undefined) => {
+  const setHoverProject = (value: WorkspacePath | undefined) => {
     setState("hoverProject", value)
     if (value !== undefined) return
     aim.reset()
@@ -253,13 +278,13 @@ export default function Layout(props: ParentProps) {
   const hoverProjectData = createMemo(() => {
     const id = state.hoverProject
     if (!id) return
-    return layout.projects.list().find((project) => project.worktree === id)
+    return layout.projects.list().find((project) => workspaceEqual(project.worktree, id))
   })
 
   const peekProject = createMemo(() => {
     const id = state.peek
     if (!id) return
-    return layout.projects.list().find((project) => project.worktree === id)
+    return layout.projects.list().find((project) => workspaceEqual(project.worktree, id))
   })
 
   createEffect(() => {
@@ -446,7 +471,7 @@ export default function Layout(props: ParentProps) {
           e.details?.type === "permission.replied"
         ) {
           const props = e.details.properties as { sessionID: string }
-          const sessionKey = `${e.name}:${props.sessionID}`
+          const sessionKey = alertKey(e.name, props.sessionID)
           dismissSessionAlert(sessionKey)
           return
         }
@@ -463,7 +488,7 @@ export default function Layout(props: ParentProps) {
 
         const [store] = globalSync.child(directory, { bootstrap: false })
         const session = store.session.find((s) => s.id === props.sessionID)
-        const sessionKey = `${directory}:${props.sessionID}`
+        const sessionKey = alertKey(directory, props.sessionID)
 
         const sessionTitle = session?.title ?? language.t("command.session.new")
         const projectName = getFilename(directory)
@@ -494,8 +519,8 @@ export default function Layout(props: ParentProps) {
         }
 
         const currentSession = params.id
-        if (workspaceKey(directory) === workspaceKey(currentDir()) && props.sessionID === currentSession) return
-        if (workspaceKey(directory) === workspaceKey(currentDir()) && session?.parentID === currentSession) return
+        if (workspaceEqual(directory, currentDir()) && props.sessionID === currentSession) return
+        if (workspaceEqual(directory, currentDir()) && session?.parentID === currentSession) return
 
         dismissSessionAlert(sessionKey)
 
@@ -522,12 +547,12 @@ export default function Layout(props: ParentProps) {
       createEffect(() => {
         const currentSession = params.id
         if (!currentDir() || !currentSession) return
-        const sessionKey = `${currentDir()}:${currentSession}`
+        const sessionKey = alertKey(currentDir(), currentSession)
         dismissSessionAlert(sessionKey)
         const [store] = globalSync.child(currentDir(), { bootstrap: false })
         const childSessions = store.session.filter((s) => s.parentID === currentSession)
         for (const child of childSessions) {
-          dismissSessionAlert(`${currentDir()}:${child.id}`)
+          dismissSessionAlert(alertKey(currentDir(), child.id))
         }
       })
     })
@@ -553,14 +578,10 @@ export default function Layout(props: ParentProps) {
   const currentProject = createMemo(() => {
     const directory = currentDir()
     if (!directory) return
-    const key = workspaceKey(directory)
 
     const projects = layout.projects.list()
 
-    const sandbox = projects.find((p) => p.sandboxes?.some((item) => workspaceKey(item) === key))
-    if (sandbox) return sandbox
-
-    const direct = projects.find((p) => workspaceKey(p.worktree) === key)
+    const direct = findProjectByDirectory(projects, directory)
     if (direct) return direct
 
     const [child] = globalSync.child(directory, { bootstrap: false })
@@ -571,8 +592,18 @@ export default function Layout(props: ParentProps) {
     const root = meta?.worktree
     if (!root) return
 
-    return projects.find((p) => p.worktree === root)
+    return findProjectByDirectory(projects, root)
   })
+
+  const keyOf = (directory: WorkspacePath) => workspacePathKey(directory)
+  const alertKey = (directory: WorkspacePath, sessionID: string) => `${keyOf(directory)}:${sessionID}`
+  const routeFor = (root: WorkspacePath) => store.lastProjectSession[keyOf(root)]
+  const orderFor = (root: WorkspacePath, dirs: WorkspacePath[]) =>
+    effectiveWorkspaceOrder(root, dirs, store.workspaceOrder[keyOf(root)])
+  const includes = (dirs: WorkspacePath[], directory: WorkspacePath | undefined) => {
+    if (!directory) return false
+    return dirs.some((item) => workspaceEqual(item, directory))
+  }
 
   const [autoselecting] = createResource(async () => {
     await ready.promise
@@ -586,23 +617,22 @@ export default function Layout(props: ParentProps) {
       if (!last) return
       await openProject(last, true)
     } else {
-      const next = list.find((project) => project.worktree === last) ?? list[0]
+      const next = list.find((project) => workspaceEqual(project.worktree, last)) ?? list[0]
       if (!next) return
       await openProject(next.worktree, true)
     }
   })
 
-  const workspaceName = (directory: string, projectId?: string, branch?: string) => {
-    const key = workspaceKey(directory)
-    const direct = store.workspaceName[key] ?? store.workspaceName[directory]
+  const workspaceName = (directory: WorkspacePath, projectId?: string, branch?: string) => {
+    const direct = store.workspaceName[keyOf(directory)]
     if (direct) return direct
     if (!projectId) return
     if (!branch) return
     return store.workspaceBranchName[projectId]?.[branch]
   }
 
-  const setWorkspaceName = (directory: string, next: string, projectId?: string, branch?: string) => {
-    const key = workspaceKey(directory)
+  const setWorkspaceName = (directory: WorkspacePath, next: string, projectId?: string, branch?: string) => {
+    const key = keyOf(directory)
     setStore("workspaceName", key, next)
     if (!projectId) return
     if (!branch) return
@@ -612,7 +642,7 @@ export default function Layout(props: ParentProps) {
     setStore("workspaceBranchName", projectId, branch, next)
   }
 
-  const workspaceLabel = (directory: string, branch?: string, projectId?: string) =>
+  const workspaceLabel = (directory: WorkspacePath, branch?: string, projectId?: string) =>
     workspaceName(directory, projectId, branch) ?? branch ?? getFilename(directory)
 
   const workspaceSetting = createMemo(() => {
@@ -629,8 +659,8 @@ export default function Layout(props: ParentProps) {
 
     const activeDir = currentDir()
     return workspaceIds(project).filter((directory) => {
-      const expanded = store.workspaceExpanded[directory] ?? directory === project.worktree
-      const active = workspaceKey(directory) === workspaceKey(activeDir)
+      const expanded = store.workspaceExpanded[keyOf(directory)] ?? workspaceEqual(directory, project.worktree)
+      const active = workspaceEqual(directory, activeDir)
       return expanded || active
     })
   })
@@ -641,14 +671,10 @@ export default function Layout(props: ParentProps) {
     const projects = layout.projects.list()
     for (const [directory, expanded] of Object.entries(store.workspaceExpanded)) {
       if (!expanded) continue
-      const key = workspaceKey(directory)
-      const project = projects.find(
-        (item) =>
-          workspaceKey(item.worktree) === key || item.sandboxes?.some((sandbox) => workspaceKey(sandbox) === key),
-      )
+      const project = findProjectByDirectory(projects, directory)
       if (!project) continue
       if (project.vcs === "git" && layout.sidebar.workspaces(project.worktree)()) continue
-      setStore("workspaceExpanded", directory, false)
+      setStore("workspaceExpanded", directory as WorkspaceKey, false)
     }
   })
 
@@ -678,12 +704,12 @@ export default function Layout(props: ParentProps) {
   const prefetchPendingLimit = 10
   const span = 4
   const prefetchToken = { value: 0 }
-  const prefetchQueues = new Map<string, PrefetchQueue>()
+  const prefetchQueues = new Map<WorkspacePath, PrefetchQueue>()
 
   const PREFETCH_MAX_SESSIONS_PER_DIR = 10
-  const prefetchedByDir = new Map<string, Set<string>>()
+  const prefetchedByDir = new Map<WorkspacePath, Set<string>>()
 
-  const lruFor = (directory: string) => {
+  const lruFor = (directory: WorkspacePath) => {
     const existing = prefetchedByDir.get(directory)
     if (existing) return existing
     const created = new Set<string>()
@@ -691,13 +717,13 @@ export default function Layout(props: ParentProps) {
     return created
   }
 
-  const markPrefetched = (directory: string, sessionID: string) => {
+  const markPrefetched = (directory: WorkspacePath, sessionID: string) => {
     const lru = lruFor(directory)
     return pickSessionCacheEvictions({
       seen: lru,
       keep: sessionID,
       limit: PREFETCH_MAX_SESSIONS_PER_DIR,
-      preserve: params.id && workspaceKey(directory) === workspaceKey(currentDir()) ? [params.id] : undefined,
+      preserve: workspaceEqual(directory, currentDir()) && params.id ? [params.id] : undefined,
     })
   }
 
@@ -728,7 +754,7 @@ export default function Layout(props: ParentProps) {
     }
   })
 
-  const queueFor = (directory: string) => {
+  const queueFor = (directory: WorkspacePath) => {
     const existing = prefetchQueues.get(directory)
     if (existing) return existing
 
@@ -757,7 +783,7 @@ export default function Layout(props: ParentProps) {
     return [...map.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   }
 
-  async function prefetchMessages(directory: string, sessionID: string, token: number) {
+  async function prefetchMessages(directory: WorkspacePath, sessionID: string, token: number) {
     const [store, setStore] = globalSync.child(directory, { bootstrap: false })
 
     return runSessionPrefetch({
@@ -825,7 +851,7 @@ export default function Layout(props: ParentProps) {
     })
   }
 
-  const pumpPrefetch = (directory: string) => {
+  const pumpPrefetch = (directory: WorkspacePath) => {
     const q = queueFor(directory)
     if (q.running >= prefetchConcurrency) return
 
@@ -1203,18 +1229,12 @@ export default function Layout(props: ParentProps) {
     dialog.show(() => <DialogSettings />)
   }
 
-  function projectRoot(directory: string) {
-    const key = workspaceKey(directory)
-    const project = layout.projects
-      .list()
-      .find(
-        (item) =>
-          workspaceKey(item.worktree) === key || item.sandboxes?.some((sandbox) => workspaceKey(sandbox) === key),
-      )
+  function projectRoot(directory: WorkspacePath) {
+    const project = findProjectByDirectory(layout.projects.list(), directory)
     if (project) return project.worktree
 
     const known = Object.entries(store.workspaceOrder).find(
-      ([root, dirs]) => workspaceKey(root) === key || dirs.some((item) => workspaceKey(item) === key),
+      ([root, dirs]) => workspaceEqual(root, directory) || dirs.some((dir) => workspaceEqual(dir, directory)),
     )
     if (known) return known[0]
 
@@ -1226,62 +1246,66 @@ export default function Layout(props: ParentProps) {
     return meta?.worktree ?? directory
   }
 
-  function activeProjectRoot(directory: string) {
+  function activeProjectRoot(directory: WorkspacePath) {
     return currentProject()?.worktree ?? projectRoot(directory)
   }
 
-  function rememberSessionRoute(directory: string, id: string, root = activeProjectRoot(directory)) {
-    setStore("lastProjectSession", root, { directory, id, at: Date.now() })
+  function touchProjectRoute() {
+    const root = currentProject()?.worktree
+    if (!root) return
+    if (!workspaceEqual(server.projects.last(), root)) server.projects.touch(root)
     return root
   }
 
-  function clearLastProjectSession(root: string) {
-    if (!store.lastProjectSession[root]) return
+  function rememberSessionRoute(directory: WorkspacePath, id: string, root = activeProjectRoot(directory)) {
+    setStore("lastProjectSession", keyOf(root), { directory, id, at: Date.now() })
+    return root
+  }
+
+  function clearLastProjectSession(root: WorkspacePath) {
+    const key = keyOf(root)
+    if (!store.lastProjectSession[key]) return
     setStore(
       "lastProjectSession",
       produce((draft) => {
-        delete draft[root]
+        delete draft[key]
       }),
     )
   }
 
-  function syncSessionRoute(directory: string, id: string, root = activeProjectRoot(directory)) {
+  function syncSessionRoute(directory: WorkspacePath, id: string, root = activeProjectRoot(directory)) {
     rememberSessionRoute(directory, id, root)
     notification.session.markViewed(id)
-    const expanded = untrack(() => store.workspaceExpanded[directory])
+    const key = keyOf(directory)
+    const expanded = untrack(() => store.workspaceExpanded[key])
     if (expanded === false) {
-      setStore("workspaceExpanded", directory, true)
+      setStore("workspaceExpanded", key, true)
     }
     requestAnimationFrame(() => scrollToSession(id, `${directory}:${id}`))
     return root
   }
 
-  async function navigateToProject(directory: string | undefined) {
+  async function navigateToProject(directory: WorkspacePath | undefined) {
     if (!directory) return
     const root = projectRoot(directory)
     server.projects.touch(root)
-    const project = layout.projects.list().find((item) => item.worktree === root)
-    let dirs = project
-      ? effectiveWorkspaceOrder(root, [root, ...(project.sandboxes ?? [])], store.workspaceOrder[root])
-      : [root]
-    const canOpen = (value: string | undefined) => {
-      if (!value) return false
-      return dirs.some((item) => workspaceKey(item) === workspaceKey(value))
-    }
+    const project = layout.projects.list().find((item) => workspaceEqual(item.worktree, root))
+    let dirs = project ? orderFor(root, [root, ...(project.sandboxes ?? [])]) : [root]
+    const canOpen = (value: WorkspacePath | undefined) => includes(dirs, value)
     const refreshDirs = async (target?: string) => {
-      if (!target || target === root || canOpen(target)) return canOpen(target)
+      if (!target || workspaceEqual(target, root) || canOpen(target)) return canOpen(target)
       const listed = await globalSDK.client.worktree
         .list({ directory: root })
         .then((x) => x.data ?? [])
         .catch(() => [] as string[])
-      dirs = effectiveWorkspaceOrder(root, [root, ...listed], store.workspaceOrder[root])
+      dirs = orderFor(root, [root, ...listed])
       return canOpen(target)
     }
     const openSession = async (target: { directory: string; id: string }) => {
       if (!canOpen(target.directory)) return false
       const [data] = globalSync.child(target.directory, { bootstrap: false })
       if (data.session.some((item) => item.id === target.id)) {
-        setStore("lastProjectSession", root, { directory: target.directory, id: target.id, at: Date.now() })
+        rememberSessionRoute(target.directory, target.id, root)
         navigateWithSidebarReset(`/${base64Encode(target.directory)}/session/${target.id}`)
         return true
       }
@@ -1291,12 +1315,12 @@ export default function Layout(props: ParentProps) {
         .catch(() => undefined)
       if (!resolved?.directory) return false
       if (!canOpen(resolved.directory)) return false
-      setStore("lastProjectSession", root, { directory: resolved.directory, id: resolved.id, at: Date.now() })
+      rememberSessionRoute(resolved.directory, resolved.id, root)
       navigateWithSidebarReset(`/${base64Encode(resolved.directory)}/session/${resolved.id}`)
       return true
     }
 
-    const projectSession = store.lastProjectSession[root]
+    const projectSession = routeFor(root)
     if (projectSession?.id) {
       await refreshDirs(projectSession.directory)
       const opened = await openSession(projectSession)
@@ -1336,7 +1360,7 @@ export default function Layout(props: ParentProps) {
     navigateWithSidebarReset(`/${base64Encode(session.directory)}/session/${session.id}`)
   }
 
-  function openProject(directory: string, navigate = true) {
+  function openProject(directory: WorkspacePath, navigate = true) {
     layout.projects.open(directory)
     if (navigate) return navigateToProject(directory)
   }
@@ -1385,17 +1409,16 @@ export default function Layout(props: ParentProps) {
     globalSync.project.meta(project.worktree, { name })
   }
 
-  const renameWorkspace = (directory: string, next: string, projectId?: string, branch?: string) => {
+  const renameWorkspace = (directory: WorkspacePath, next: string, projectId?: string, branch?: string) => {
     const current = workspaceName(directory, projectId, branch) ?? branch ?? getFilename(directory)
     if (current === next) return
     setWorkspaceName(directory, next, projectId, branch)
   }
 
-  function closeProject(directory: string) {
+  function closeProject(directory: WorkspacePath) {
     const list = layout.projects.list()
-    const key = workspaceKey(directory)
-    const index = list.findIndex((x) => workspaceKey(x.worktree) === key)
-    const active = workspaceKey(currentProject()?.worktree ?? "") === key
+    const index = list.findIndex((x) => workspaceEqual(x.worktree, directory))
+    const active = workspaceEqual(currentProject()?.worktree, directory)
     if (index === -1) return
     const next = list[index + 1]
 
@@ -1455,13 +1478,11 @@ export default function Layout(props: ParentProps) {
     }
   }
 
-  const deleteWorkspace = async (root: string, directory: string, leaveDeletedWorkspace = false) => {
-    if (directory === root) return
+  const deleteWorkspace = async (root: WorkspacePath, directory: WorkspacePath, leaveDeletedWorkspace = false) => {
+    if (workspaceEqual(directory, root)) return
 
     const current = currentDir()
-    const currentKey = workspaceKey(current)
-    const deletedKey = workspaceKey(directory)
-    const shouldLeave = leaveDeletedWorkspace || (!!params.dir && currentKey === deletedKey)
+    const shouldLeave = leaveDeletedWorkspace || (!!params.dir && workspaceEqual(current, directory))
     if (!leaveDeletedWorkspace && shouldLeave) {
       navigateWithSidebarReset(`/${base64Encode(root)}/session`)
     }
@@ -1483,19 +1504,22 @@ export default function Layout(props: ParentProps) {
 
     if (!result) return
 
-    if (workspaceKey(store.lastProjectSession[root]?.directory ?? "") === workspaceKey(directory)) {
+    const saved = routeFor(root)?.directory
+    if (saved && workspaceEqual(saved, directory)) {
       clearLastProjectSession(root)
     }
 
     globalSync.set(
       "project",
       produce((draft) => {
-        const project = draft.find((item) => item.worktree === root)
+        const project = draft.find((item) => workspaceEqual(item.worktree, root))
         if (!project) return
-        project.sandboxes = (project.sandboxes ?? []).filter((sandbox) => sandbox !== directory)
+        project.sandboxes = (project.sandboxes ?? []).filter((sandbox) => !workspaceEqual(sandbox, directory))
       }),
     )
-    setStore("workspaceOrder", root, (order) => (order ?? []).filter((workspace) => workspace !== directory))
+    setStore("workspaceOrder", keyOf(root), (order) =>
+      (order ?? []).filter((workspace) => !workspaceEqual(workspace, directory)),
+    )
 
     layout.projects.close(directory)
     layout.projects.open(root)
@@ -1503,20 +1527,17 @@ export default function Layout(props: ParentProps) {
     if (shouldLeave) return
 
     const nextCurrent = currentDir()
-    const nextKey = workspaceKey(nextCurrent)
-    const project = layout.projects.list().find((item) => item.worktree === root)
-    const dirs = project
-      ? effectiveWorkspaceOrder(root, [root, ...(project.sandboxes ?? [])], store.workspaceOrder[root])
-      : [root]
-    const valid = dirs.some((item) => workspaceKey(item) === nextKey)
+    const project = layout.projects.list().find((item) => workspaceEqual(item.worktree, root))
+    const dirs = project ? orderFor(root, [root, ...(project.sandboxes ?? [])]) : [root]
+    const valid = includes(dirs, nextCurrent)
 
-    if (params.dir && projectRoot(nextCurrent) === root && !valid) {
+    if (params.dir && workspaceEqual(projectRoot(nextCurrent), root) && !valid) {
       navigateWithSidebarReset(`/${base64Encode(root)}/session`)
     }
   }
 
-  const resetWorkspace = async (root: string, directory: string) => {
-    if (directory === root) return
+  const resetWorkspace = async (root: WorkspacePath, directory: WorkspacePath) => {
+    if (workspaceEqual(directory, root)) return
     setBusy(directory, true)
 
     const progress = showToast({
@@ -1593,7 +1614,7 @@ export default function Layout(props: ParentProps) {
     })
   }
 
-  function DialogDeleteWorkspace(props: { root: string; directory: string }) {
+  function DialogDeleteWorkspace(props: { root: WorkspacePath; directory: WorkspacePath }) {
     const name = createMemo(() => getFilename(props.directory))
     const [data, setData] = createStore({
       status: "loading" as "loading" | "ready" | "error",
@@ -1614,7 +1635,7 @@ export default function Layout(props: ParentProps) {
     })
 
     const handleDelete = () => {
-      const leaveDeletedWorkspace = !!params.dir && workspaceKey(currentDir()) === workspaceKey(props.directory)
+      const leaveDeletedWorkspace = !!params.dir && workspaceEqual(currentDir(), props.directory)
       if (leaveDeletedWorkspace) {
         navigateWithSidebarReset(`/${base64Encode(props.root)}/session`)
       }
@@ -1651,7 +1672,7 @@ export default function Layout(props: ParentProps) {
     )
   }
 
-  function DialogResetWorkspace(props: { root: string; directory: string }) {
+  function DialogResetWorkspace(props: { root: WorkspacePath; directory: WorkspacePath }) {
     const name = createMemo(() => getFilename(props.directory))
     const [state, setState] = createStore({
       status: "loading" as "loading" | "ready" | "error",
@@ -1729,8 +1750,8 @@ export default function Layout(props: ParentProps) {
 
   const activeRoute = {
     session: "",
-    sessionProject: "",
-    directory: "",
+    sessionProject: "" as WorkspacePath | "",
+    directory: "" as WorkspacePath | "",
   }
 
   createEffect(
@@ -1772,7 +1793,7 @@ export default function Layout(props: ParentProps) {
           return
         }
 
-        if (root === activeRoute.sessionProject) return
+        if (workspaceEqual(root, activeRoute.sessionProject)) return
         activeRoute.directory = dir
         activeRoute.sessionProject = rememberSessionRoute(dir, id, root)
       },
@@ -1784,7 +1805,7 @@ export default function Layout(props: ParentProps) {
     document.documentElement.style.setProperty("--dialog-left-margin", `${sidebarWidth}px`)
   })
 
-  const loadedSessionDirs = new Set<string>()
+  const loadedSessionDirs = new Set<WorkspacePath>()
 
   createEffect(
     on(
@@ -1814,15 +1835,15 @@ export default function Layout(props: ParentProps) {
     const id = getDraggableId(event)
     if (!id) return
     setHoverProject(undefined)
-    setStore("activeProject", id)
+    setState("drag", "project", id)
   }
 
   function handleDragOver(event: DragEvent) {
     const { draggable, droppable } = event
     if (draggable && droppable) {
       const projects = layout.projects.list()
-      const fromIndex = projects.findIndex((p) => p.worktree === draggable.id.toString())
-      const toIndex = projects.findIndex((p) => p.worktree === droppable.id.toString())
+      const fromIndex = projects.findIndex((p) => workspaceEqual(p.worktree, draggable.id.toString()))
+      const toIndex = projects.findIndex((p) => workspaceEqual(p.worktree, droppable.id.toString()))
       if (fromIndex !== toIndex && toIndex !== -1) {
         layout.projects.move(draggable.id.toString(), toIndex)
       }
@@ -1830,7 +1851,7 @@ export default function Layout(props: ParentProps) {
   }
 
   function handleDragEnd() {
-    setStore("activeProject", undefined)
+    setState("drag", "project", undefined)
   }
 
   function workspaceIds(project: LocalProject | undefined) {
@@ -1838,17 +1859,15 @@ export default function Layout(props: ParentProps) {
     const local = project.worktree
     const dirs = [local, ...(project.sandboxes ?? [])]
     const active = currentProject()
-    const directory = workspaceKey(active?.worktree ?? "") === workspaceKey(project.worktree) ? currentDir() : undefined
+    const directory = workspaceEqual(active?.worktree, project.worktree) ? currentDir() : undefined
     const extra =
-      directory &&
-      workspaceKey(directory) !== workspaceKey(local) &&
-      !dirs.some((item) => workspaceKey(item) === workspaceKey(directory))
+      directory && !workspaceEqual(directory, local) && !dirs.some((dir) => workspaceEqual(dir, directory))
         ? directory
         : undefined
     const pending = extra ? WorktreeState.get(extra)?.status === "pending" : false
 
-    const ordered = effectiveWorkspaceOrder(local, dirs, store.workspaceOrder[project.worktree])
-    if (pending && extra) return [local, extra, ...ordered.filter((item) => item !== local)]
+    const ordered = orderFor(local, dirs)
+    if (pending && extra) return [local, extra, ...ordered.filter((item) => !workspaceEqual(item, local))]
     if (!extra) return ordered
     if (pending) return ordered
     return [...ordered, extra]
@@ -1864,7 +1883,7 @@ export default function Layout(props: ParentProps) {
   function handleWorkspaceDragStart(event: unknown) {
     const id = getDraggableId(event)
     if (!id) return
-    setStore("activeWorkspace", id)
+    setState("drag", "workspace", id)
   }
 
   function handleWorkspaceDragOver(event: DragEvent) {
@@ -1875,8 +1894,8 @@ export default function Layout(props: ParentProps) {
     if (!project) return
 
     const ids = workspaceIds(project)
-    const fromIndex = ids.findIndex((dir) => dir === draggable.id.toString())
-    const toIndex = ids.findIndex((dir) => dir === droppable.id.toString())
+    const fromIndex = ids.findIndex((dir) => workspaceEqual(dir, draggable.id.toString()))
+    const toIndex = ids.findIndex((dir) => workspaceEqual(dir, droppable.id.toString()))
     if (fromIndex === -1 || toIndex === -1) return
     if (fromIndex === toIndex) return
 
@@ -1886,13 +1905,16 @@ export default function Layout(props: ParentProps) {
     result.splice(toIndex, 0, item)
     setStore(
       "workspaceOrder",
-      project.worktree,
-      result.filter((directory) => workspaceKey(directory) !== workspaceKey(project.worktree)),
+      keyOf(project.worktree),
+      mergeWorkspaceOrder(
+        project.worktree,
+        result.filter((directory) => !workspaceEqual(directory, project.worktree)),
+      ),
     )
   }
 
   function handleWorkspaceDragEnd() {
-    setStore("activeWorkspace", undefined)
+    setState("drag", "workspace", undefined)
   }
 
   const createWorkspace = async (project: LocalProject) => {
@@ -1913,22 +1935,13 @@ export default function Layout(props: ParentProps) {
     setWorkspaceName(created.directory, created.branch, project.id, created.branch)
 
     const local = project.worktree
-    const key = workspaceKey(created.directory)
-    const root = workspaceKey(local)
+    const key = workspacePathKey(created.directory)
 
     setBusy(created.directory, true)
     WorktreeState.pending(created.directory)
     setStore("workspaceExpanded", key, true)
-    if (key !== created.directory) {
-      setStore("workspaceExpanded", created.directory, true)
-    }
-    setStore("workspaceOrder", project.worktree, (prev) => {
-      const existing = prev ?? []
-      const next = existing.filter((item) => {
-        const id = workspaceKey(item)
-        return id !== root && id !== key
-      })
-      return [created.directory, ...next]
+    setStore("workspaceOrder", keyOf(project.worktree), (prev) => {
+      return mergeWorkspaceOrder(local, [created.directory, ...(prev ?? [])])
     })
 
     globalSync.child(created.directory)
@@ -1954,8 +1967,8 @@ export default function Layout(props: ParentProps) {
     setEditor,
     InlineEditor,
     isBusy,
-    workspaceExpanded: (directory, local) => store.workspaceExpanded[directory] ?? local,
-    setWorkspaceExpanded: (directory, value) => setStore("workspaceExpanded", directory, value),
+    workspaceExpanded: (directory, local) => store.workspaceExpanded[keyOf(directory)] ?? local,
+    setWorkspaceExpanded: (directory, value) => setStore("workspaceExpanded", keyOf(directory), value),
     showResetWorkspaceDialog: (root, directory) =>
       dialog.show(() => <DialogResetWorkspace root={root} directory={directory} />),
     showDeleteWorkspaceDialog: (root, directory) =>
@@ -2259,7 +2272,7 @@ export default function Layout(props: ParentProps) {
                       <DragOverlay>
                         <WorkspaceDragOverlay
                           sidebarProject={sidebarProject}
-                          activeWorkspace={() => store.activeWorkspace}
+                          activeWorkspace={() => state.drag.workspace}
                           workspaceLabel={workspaceLabel}
                         />
                       </DragOverlay>
@@ -2304,7 +2317,7 @@ export default function Layout(props: ParentProps) {
   }
 
   const projects = () => layout.projects.list()
-  const projectOverlay = () => <ProjectDragOverlay projects={projects} activeProject={() => store.activeProject} />
+  const projectOverlay = () => <ProjectDragOverlay projects={projects} activeProject={() => state.drag.project} />
   const sidebarContent = (mobile?: boolean) => (
     <SidebarContent
       mobile={mobile}

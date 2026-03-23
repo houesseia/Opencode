@@ -2,15 +2,12 @@ import { useSync } from "@tui/context/sync"
 import { createMemo, For, Show, Switch, Match } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useTheme } from "../../context/theme"
-import { Locale } from "@/util/locale"
-import path from "path"
 import type { AssistantMessage } from "@opencode-ai/sdk/v2"
-import { Global } from "@/global"
 import { Installation } from "@/installation"
-import { useKeybind } from "../../context/keybind"
-import { useDirectory } from "../../context/directory"
+import { Path } from "@/path/path"
 import { useKV } from "../../context/kv"
 import { TodoItem } from "../../component/todo-item"
+import { formatPath, formatServerPath, splitPath } from "../../util/path"
 
 export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
   const sync = useSync()
@@ -29,6 +26,7 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
 
   // Sort MCP servers alphabetically for consistent display order
   const mcpEntries = createMemo(() => Object.entries(sync.data.mcp).sort(([a], [b]) => a.localeCompare(b)))
+  const platform = createMemo(() => Path.platform(sync.data.path.os))
 
   // Count connected and error MCP servers for collapsed header display
   const connectedMcpCount = createMemo(() => mcpEntries().filter(([_, item]) => item.status === "connected").length)
@@ -60,8 +58,11 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
     }
   })
 
-  const directory = useDirectory()
   const kv = useKV()
+  const dir = createMemo(() => {
+    return formatServerPath(sync.data.path.directory, sync.data.path)
+  })
+  const dirparts = createMemo(() => splitPath(dir(), { platform: platform() }))
 
   const hasProviders = createMemo(() =>
     sync.data.provider.some((x) => x.id !== "opencode" || Object.values(x.models).some((y) => y.cost?.input !== 0)),
@@ -203,7 +204,7 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
                         •
                       </text>
                       <text fg={theme.textMuted}>
-                        {item.id} {item.root}
+                        {item.id} {formatPath(item.root, { home: sync.data.path.home, platform: platform() })}
                       </text>
                     </box>
                   )}
@@ -249,7 +250,7 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
                       return (
                         <box flexDirection="row" gap={1} justifyContent="space-between">
                           <text fg={theme.textMuted} wrapMode="none">
-                            {item.file}
+                            {formatServerPath(item.file, sync.data.path)}
                           </text>
                           <box flexDirection="row" gap={1} flexShrink={0}>
                             <Show when={item.additions}>
@@ -304,8 +305,8 @@ export function Sidebar(props: { sessionID: string; overlay?: boolean }) {
             </box>
           </Show>
           <text>
-            <span style={{ fg: theme.textMuted }}>{directory().split("/").slice(0, -1).join("/")}/</span>
-            <span style={{ fg: theme.text }}>{directory().split("/").at(-1)}</span>
+            <span style={{ fg: theme.textMuted }}>{dirparts().dir}</span>
+            <span style={{ fg: theme.text }}>{dirparts().base || dir()}</span>
           </text>
           <text fg={theme.textMuted}>
             <span style={{ fg: theme.success }}>•</span> <b>Open</b>

@@ -4,7 +4,10 @@ import fs from "fs/promises"
 import { WriteTool } from "../../src/tool/write"
 import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
+import type { Permission } from "../../src/permission"
 import { SessionID, MessageID } from "../../src/session/schema"
+import { Path } from "../../src/path/path"
+import { win } from "../lib/windows-path"
 
 const ctx = {
   sessionID: SessionID.make("ses_test-write-session"),
@@ -17,6 +20,11 @@ const ctx = {
   ask: async () => {},
 }
 
+const pretty = (file: string) => Path.pretty(file)
+
+async function link(target: string, alias: string) {
+  await fs.symlink(target, alias, process.platform === "win32" ? "junction" : "dir")
+}
 afterEach(async () => {
   await Instance.disposeAll()
 })
@@ -90,6 +98,80 @@ describe("tool.write", () => {
         },
       })
     })
+
+    test("asks for external_directory permission when writing through symlink escape", async () => {
+      await using outerTmp = await tmpdir()
+      await using tmp = await tmpdir({
+        init: async (dir) => {
+          await link(outerTmp.path, path.join(dir, "link"))
+        },
+      })
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const write = await WriteTool.init()
+          const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+          const testCtx = {
+            ...ctx,
+            ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
+              requests.push(req)
+            },
+          }
+
+          await write.execute(
+            {
+              filePath: path.join(tmp.path, "link", "new.txt"),
+              content: "escaped",
+            },
+            testCtx,
+          )
+
+          const extDirReq = requests.find((r) => r.permission === "external_directory")
+          expect(extDirReq).toBeDefined()
+          expect(extDirReq!.patterns).toContain(path.join(outerTmp.path, "*").replaceAll("\\", "/"))
+          expect(await fs.readFile(path.join(outerTmp.path, "new.txt"), "utf-8")).toBe("escaped")
+        },
+      })
+    })
+
+    test("canonicalizes external_directory permission across Windows aliases", async () => {
+      if (process.platform !== "win32") return
+      await using outerTmp = await tmpdir()
+      await using tmp = await tmpdir()
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const write = await WriteTool.init()
+          for (const item of win(path.join(outerTmp.path, "new.txt"))) {
+            const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+            const stop = new Error("stop")
+            const testCtx = {
+              ...ctx,
+              ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
+                requests.push(req)
+                if (req.permission === "external_directory") throw stop
+              },
+            }
+
+            await expect(
+              write.execute(
+                {
+                  filePath: item.path,
+                  content: "escaped",
+                },
+                testCtx,
+              ),
+            ).rejects.toBe(stop)
+
+            const extDirReq = requests.find((r) => r.permission === "external_directory")
+            expect(extDirReq).toBeDefined()
+            expect(extDirReq!.patterns).toEqual([path.join(outerTmp.path, "*").replaceAll("\\", "/")])
+          }
+        },
+      })
+    })
   })
 
   describe("existing file overwrite", () => {
@@ -103,7 +185,7 @@ describe("tool.write", () => {
         directory: tmp.path,
         fn: async () => {
           const { FileTime } = await import("../../src/file/time")
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const write = await WriteTool.init()
           const result = await write.execute(
@@ -132,7 +214,7 @@ describe("tool.write", () => {
         directory: tmp.path,
         fn: async () => {
           const { FileTime } = await import("../../src/file/time")
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const write = await WriteTool.init()
           const result = await write.execute(
@@ -310,7 +392,7 @@ describe("tool.write", () => {
         directory: tmp.path,
         fn: async () => {
           const { FileTime } = await import("../../src/file/time")
-          await FileTime.read(ctx.sessionID, readonlyPath)
+          await FileTime.read(ctx.sessionID, pretty(readonlyPath))
 
           const write = await WriteTool.init()
           await expect(

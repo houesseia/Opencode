@@ -1,6 +1,5 @@
 import type { Argv } from "yargs"
 import path from "path"
-import { pathToFileURL } from "url"
 import { UI } from "../ui"
 import { cmd } from "./cmd"
 import { Flag } from "../../flag/flag"
@@ -27,6 +26,8 @@ import { SkillTool } from "../../tool/skill"
 import { BashTool } from "../../tool/bash"
 import { TodoWriteTool } from "../../tool/todo"
 import { Locale } from "../../util/locale"
+import { Path } from "@/path/path"
+import * as Dir from "./dir"
 
 type ToolProps<T extends Tool.Info> = {
   input: Tool.InferParameters<T>
@@ -214,8 +215,7 @@ function todo(info: ToolProps<typeof TodoWriteTool>) {
 
 function normalizePath(input?: string) {
   if (!input) return ""
-  if (path.isAbsolute(input)) return path.relative(process.cwd(), input) || "."
-  return input
+  return Path.display(input, { cwd: process.cwd(), home: false, relative: true })
 }
 
 export const RunCommand = cmd({
@@ -304,18 +304,20 @@ export const RunCommand = cmd({
       })
   },
   handler: async (args) => {
+    const root = Dir.cwd()
     let message = [...args.message, ...(args["--"] || [])]
       .map((arg) => (arg.includes(" ") ? `"${arg.replace(/"/g, '\\"')}"` : arg))
       .join(" ")
 
     const directory = (() => {
       if (!args.dir) return undefined
-      if (args.attach) return args.dir
+      const next = Dir.dir(args.dir, { cwd: root, remote: !!args.attach })
+      if (args.attach) return next
       try {
-        process.chdir(args.dir)
-        return process.cwd()
+        process.chdir(next)
+        return next
       } catch {
-        UI.error("Failed to change directory to " + args.dir)
+        UI.error("Failed to change directory to " + next)
         process.exit(1)
       }
     })()
@@ -325,7 +327,7 @@ export const RunCommand = cmd({
       const list = Array.isArray(args.file) ? args.file : [args.file]
 
       for (const filePath of list) {
-        const resolvedPath = path.resolve(process.cwd(), filePath)
+        const resolvedPath = Path.pretty(filePath, { cwd: args.attach ? root : directory ?? process.cwd() })
         if (!(await Filesystem.exists(resolvedPath))) {
           UI.error(`File not found: ${filePath}`)
           process.exit(1)
@@ -335,7 +337,7 @@ export const RunCommand = cmd({
 
         files.push({
           type: "file",
-          url: pathToFileURL(resolvedPath).href,
+          url: String(Path.uri(resolvedPath)),
           filename: path.basename(resolvedPath),
           mime,
         })
@@ -664,7 +666,7 @@ export const RunCommand = cmd({
       return await execute(sdk)
     }
 
-    await bootstrap(process.cwd(), async () => {
+    await bootstrap(directory ?? process.cwd(), async () => {
       const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init)
         return Server.Default().fetch(request)

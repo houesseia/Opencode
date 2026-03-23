@@ -5,7 +5,10 @@ import { EditTool } from "../../src/tool/edit"
 import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
 import { FileTime } from "../../src/file/time"
+import { Path } from "../../src/path/path"
 import { SessionID, MessageID } from "../../src/session/schema"
+import type { Permission } from "../../src/permission"
+import { win } from "../lib/windows-path"
 
 const ctx = {
   sessionID: SessionID.make("ses_test-edit-session"),
@@ -18,6 +21,7 @@ const ctx = {
   ask: async () => {},
 }
 
+const pretty = (file: string) => Path.pretty(file)
 afterEach(async () => {
   await Instance.disposeAll()
 })
@@ -120,7 +124,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           const result = await edit.execute(
@@ -147,7 +151,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           await expect(
@@ -195,7 +199,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           await expect(
@@ -245,7 +249,7 @@ describe("tool.edit", () => {
         directory: tmp.path,
         fn: async () => {
           // Read first
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           // Simulate external modification
           await fs.writeFile(filepath, "modified externally", "utf-8")
@@ -275,7 +279,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           await edit.execute(
@@ -302,7 +306,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const { Bus } = await import("../../src/bus")
           const { File } = await import("../../src/file")
@@ -340,7 +344,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           await edit.execute(
@@ -366,7 +370,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           await edit.execute(
@@ -415,7 +419,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, dirpath)
+          await FileTime.read(ctx.sessionID, pretty(dirpath))
 
           const edit = await EditTool.init()
           await expect(
@@ -440,7 +444,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
           const result = await edit.execute(
@@ -453,7 +457,7 @@ describe("tool.edit", () => {
           )
 
           expect(result.metadata.filediff).toBeDefined()
-          expect(result.metadata.filediff.file).toBe(filepath)
+          expect(String(result.metadata.filediff.file)).toBe(String(Path.repo(path.basename(filepath))))
           expect(result.metadata.filediff.additions).toBeGreaterThan(0)
         },
       })
@@ -511,7 +515,7 @@ describe("tool.edit", () => {
         fn: async () => {
           const edit = await EditTool.init()
           const filePath = path.join(tmp.path, "test.txt")
-          await FileTime.read(ctx.sessionID, filePath)
+          await FileTime.read(ctx.sessionID, pretty(filePath))
           await edit.execute(
             {
               filePath,
@@ -652,7 +656,7 @@ describe("tool.edit", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const edit = await EditTool.init()
 
@@ -667,7 +671,7 @@ describe("tool.edit", () => {
           )
 
           // Need to read again since FileTime tracks per-session
-          await FileTime.read(ctx.sessionID, filepath)
+          await FileTime.read(ctx.sessionID, pretty(filepath))
 
           const promise2 = edit.execute(
             {
@@ -683,6 +687,45 @@ describe("tool.edit", () => {
           expect(results.some((r) => r.status === "fulfilled")).toBe(true)
         },
       })
+    })
+  })
+
+  test("canonicalizes external_directory permission across Windows aliases", async () => {
+    if (process.platform !== "win32") return
+    await using outerTmp = await tmpdir()
+    await using tmp = await tmpdir()
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const edit = await EditTool.init()
+        for (const item of win(path.join(outerTmp.path, "new.txt"))) {
+          const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+          const stop = new Error("stop")
+          const testCtx = {
+            ...ctx,
+            ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
+              requests.push(req)
+              if (req.permission === "external_directory") throw stop
+            },
+          }
+
+          await expect(
+            edit.execute(
+              {
+                filePath: item.path,
+                oldString: "",
+                newString: "new content",
+              },
+              testCtx,
+            ),
+          ).rejects.toBe(stop)
+
+          const extDirReq = requests.find((r) => r.permission === "external_directory")
+          expect(extDirReq).toBeDefined()
+          expect(extDirReq!.patterns).toEqual([path.join(outerTmp.path, "*").replaceAll("\\", "/")])
+        }
+      },
     })
   })
 })

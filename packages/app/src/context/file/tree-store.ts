@@ -1,47 +1,84 @@
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { FileNode } from "@opencode-ai/sdk/v2"
+import {
+  ROOT_FILE_PATH,
+  ROOT_FILE_PATH_KEY,
+  filePathDescendsFrom,
+  filePathKey,
+  type FilePath,
+  type FilePathKey,
+  type WorkspacePath,
+} from "./path"
+
+type TreeNode = FileNode & { path: FilePath }
 
 type DirectoryState = {
+  path: FilePath
   expanded: boolean
   loaded?: boolean
   loading?: boolean
   error?: string
-  children?: string[]
+  children?: FilePathKey[]
 }
 
 type TreeStoreOptions = {
-  scope: () => string
-  normalizeDir: (input: string) => string
-  list: (input: string) => Promise<FileNode[]>
+  scope: () => WorkspacePath
+  normalize: (input: string) => FilePath
+  normalizeDir: (input: string) => FilePath
+  list: (input: FilePath) => Promise<FileNode[]>
   onError: (message: string) => void
 }
 
 export function createFileTreeStore(options: TreeStoreOptions) {
+  const dirKey = (path: FilePath) => filePathKey(path)
+  const nodeKey = (path: FilePath) => filePathKey(path)
+  const nodePath = (node: FileNode) => (node.type === "directory" ? options.normalizeDir(node.path) : options.normalize(node.path))
   const [tree, setTree] = createStore<{
-    node: Record<string, FileNode>
-    dir: Record<string, DirectoryState>
+    node: Record<FilePathKey, TreeNode>
+    dir: Record<FilePathKey, DirectoryState>
   }>({
     node: {},
-    dir: { "": { expanded: true } },
+    dir: { [ROOT_FILE_PATH_KEY]: { path: ROOT_FILE_PATH, expanded: true } },
   })
 
-  const inflight = new Map<string, Promise<void>>()
+  const inflight = new Map<FilePathKey, Promise<void>>()
+  const normalizeNode = (node: FileNode): TreeNode => ({
+    ...node,
+    path: nodePath(node),
+  })
+
+  const dropDirs = (dirs: readonly FilePathKey[]) => {
+    if (dirs.length === 0) return
+
+    setTree(
+      "dir",
+      produce((draft) => {
+        for (const key of Object.keys(draft) as FilePathKey[]) {
+          if (key === ROOT_FILE_PATH_KEY) continue
+          if (!dirs.some((dir) => key === dir || filePathDescendsFrom(key, dir))) continue
+          delete draft[key]
+        }
+      }),
+    )
+  }
 
   const reset = () => {
     inflight.clear()
     setTree("node", reconcile({}))
     setTree("dir", reconcile({}))
-    setTree("dir", "", { expanded: true })
+    setTree("dir", ROOT_FILE_PATH_KEY, { path: ROOT_FILE_PATH, expanded: true })
   }
 
-  const ensureDir = (path: string) => {
-    if (tree.dir[path]) return
-    setTree("dir", path, { expanded: false })
+  const ensureDir = (path: FilePath) => {
+    const dir = dirKey(path)
+    if (tree.dir[dir]) return
+    setTree("dir", dir, { path, expanded: false })
   }
 
   const listDir = (input: string, opts?: { force?: boolean }) => {
-    const dir = options.normalizeDir(input)
-    ensureDir(dir)
+    const path = options.normalizeDir(input)
+    const dir = dirKey(path)
+    ensureDir(path)
 
     const current = tree.dir[dir]
     if (!opts?.force && current?.loaded) return Promise.resolve()
@@ -61,18 +98,18 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     const directory = options.scope()
 
     const promise = options
-      .list(dir)
-      .then((nodes) => {
+      .list(path)
+      .then((items) => {
         if (options.scope() !== directory) return
+        const nodes = items.map(normalizeNode)
         const prevChildren = tree.dir[dir]?.children ?? []
-        const nextChildren = nodes.map((node) => node.path)
+        const nextChildren = nodes.map((node) => nodeKey(node.path))
         const nextSet = new Set(nextChildren)
+        const removedDirs: FilePathKey[] = []
 
         setTree(
           "node",
           produce((draft) => {
-            const removedDirs: string[] = []
-
             for (const child of prevChildren) {
               if (nextSet.has(child)) continue
               const existing = draft[child]
@@ -80,27 +117,24 @@ export function createFileTreeStore(options: TreeStoreOptions) {
               delete draft[child]
             }
 
-            if (removedDirs.length > 0) {
-              const keys = Object.keys(draft)
-              for (const key of keys) {
-                for (const removed of removedDirs) {
-                  if (!key.startsWith(removed + "/")) continue
-                  delete draft[key]
-                  break
-                }
-              }
+            for (const key of Object.keys(draft) as FilePathKey[]) {
+              if (!removedDirs.some((dir) => filePathDescendsFrom(key, dir))) continue
+              delete draft[key]
             }
 
             for (const node of nodes) {
-              draft[node.path] = node
+              draft[nodeKey(node.path)] = node
             }
           }),
         )
+
+        dropDirs(removedDirs)
 
         setTree(
           "dir",
           dir,
           produce((draft) => {
+            draft.path = path
             draft.loaded = true
             draft.loading = false
             draft.children = nextChildren
@@ -128,33 +162,32 @@ export function createFileTreeStore(options: TreeStoreOptions) {
   }
 
   const expandDir = (input: string) => {
-    const dir = options.normalizeDir(input)
-    ensureDir(dir)
+    const path = options.normalizeDir(input)
+    const dir = dirKey(path)
+    ensureDir(path)
     setTree("dir", dir, "expanded", true)
-    void listDir(dir)
+    void listDir(path)
   }
 
   const collapseDir = (input: string) => {
-    const dir = options.normalizeDir(input)
-    ensureDir(dir)
+    const path = options.normalizeDir(input)
+    const dir = dirKey(path)
+    ensureDir(path)
     setTree("dir", dir, "expanded", false)
   }
 
   const dirState = (input: string) => {
-    const dir = options.normalizeDir(input)
+    const dir = dirKey(options.normalizeDir(input))
     return tree.dir[dir]
   }
 
   const children = (input: string) => {
-    const dir = options.normalizeDir(input)
-    const ids = tree.dir[dir]?.children
-    if (!ids) return []
-    const out: FileNode[] = []
-    for (const id of ids) {
+    const dir = dirKey(options.normalizeDir(input))
+    return (tree.dir[dir]?.children ?? []).flatMap((id) => {
       const node = tree.node[id]
-      if (node) out.push(node)
-    }
-    return out
+      if (!node) return []
+      return [node]
+    })
   }
 
   return {
@@ -163,8 +196,15 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     collapseDir,
     dirState,
     children,
-    node: (path: string) => tree.node[path],
-    isLoaded: (path: string) => Boolean(tree.dir[path]?.loaded),
+    node: (path: string) => tree.node[nodeKey(options.normalize(path))],
+    nodeByKey: (key: FilePathKey) => tree.node[key],
+    dirByKey: (key: FilePathKey) => tree.dir[key],
+    dirPathByKey: (key: FilePathKey) => {
+      const dir = tree.dir[key]
+      if (!dir?.loaded) return
+      return dir.path
+    },
+    isLoaded: (path: string) => Boolean(tree.dir[dirKey(options.normalizeDir(path))]?.loaded),
     reset,
   }
 }

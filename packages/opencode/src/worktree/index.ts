@@ -15,6 +15,8 @@ import { Process } from "../util/process"
 import { git } from "../util/git"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
+import { Path } from "@/path/path"
+import { PrettyPath } from "@/path/schema"
 
 export namespace Worktree {
   const log = Log.create({ service: "worktree" })
@@ -39,7 +41,7 @@ export namespace Worktree {
     .object({
       name: z.string(),
       branch: z.string(),
-      directory: z.string(),
+      directory: PrettyPath.zod,
     })
     .meta({
       ref: "Worktree",
@@ -237,19 +239,48 @@ export namespace Worktree {
     )
   }
 
-  async function prune(root: string, entries: string[]) {
-    const base = await canonical(root)
+  type Entry = {
+    path: PrettyPath
+    branch?: string
+  }
+
+  function entries(stdout: Uint8Array | undefined) {
+    return outputText(stdout)
+      .split("\n")
+      .map((line) => line.trim())
+      .reduce<Entry[]>((acc, line) => {
+        if (!line) return acc
+        if (line.startsWith("worktree ")) {
+          acc.push({ path: Path.from(line.slice("worktree ".length).trim(), { label: "git worktree path" }) })
+          return acc
+        }
+        const item = acc[acc.length - 1]
+        if (!item) return acc
+        if (line.startsWith("branch ")) item.branch = line.slice("branch ".length).trim()
+        return acc
+      }, [])
+  }
+
+  async function locate(stdout: Uint8Array | undefined, target: PrettyPath) {
+    const key = await Path.physicalKey(target)
+    for (const item of entries(stdout)) {
+      if ((await Path.physicalKey(item.path)) === key) return item
+    }
+  }
+
+  async function prune(root: PrettyPath, entries: string[]) {
+    const base = await Path.physical(root)
     await Promise.all(
       entries.map(async (entry) => {
-        const target = await canonical(path.resolve(root, entry))
-        if (target === base) return
-        if (!target.startsWith(`${base}${path.sep}`)) return
+        const target = await Path.physical(Path.join(root, entry))
+        if (Path.eq(target, base)) return
+        if (!Path.contains(base, target)) return
         await fs.rm(target, { recursive: true, force: true }).catch(() => undefined)
       }),
     )
   }
 
-  async function sweep(root: string) {
+  async function sweep(root: PrettyPath) {
     const first = await git(["clean", "-ffdx"], { cwd: root })
     if (first.exitCode === 0) return first
 
@@ -260,18 +291,11 @@ export namespace Worktree {
     return git(["clean", "-ffdx"], { cwd: root })
   }
 
-  async function canonical(input: string) {
-    const abs = path.resolve(input)
-    const real = await fs.realpath(abs).catch(() => abs)
-    const normalized = path.normalize(real)
-    return process.platform === "win32" ? normalized.toLowerCase() : normalized
-  }
-
-  async function candidate(root: string, base?: string) {
+  async function candidate(root: PrettyPath, base?: string) {
     for (const attempt of Array.from({ length: 26 }, (_, i) => i)) {
       const name = base ? (attempt === 0 ? base : `${base}-${randomName()}`) : randomName()
       const branch = `opencode/${name}`
-      const directory = path.join(root, name)
+      const directory = Path.join(root, name)
 
       if (await exists(directory)) continue
 
@@ -281,7 +305,7 @@ export namespace Worktree {
       })
       if (branchCheck.exitCode === 0) continue
 
-      return Info.parse({ name, branch, directory })
+      return { name, branch, directory }
     }
 
     throw new NameGenerationFailedError({ message: "Failed to generate a unique worktree name" })
@@ -340,7 +364,7 @@ export namespace Worktree {
       throw new NotGitError({ message: "Worktrees are only supported for git projects" })
     }
 
-    const root = path.join(Global.Path.data, "worktree", Instance.project.id)
+    const root = Path.join(Global.Path.data, path.join("worktree", Instance.project.id))
     await fs.mkdir(root, { recursive: true })
 
     const base = name ? slug(name) : ""
@@ -436,35 +460,10 @@ export namespace Worktree {
       throw new NotGitError({ message: "Worktrees are only supported for git projects" })
     }
 
-    const directory = await canonical(input.directory)
-    const locate = async (stdout: Uint8Array | undefined) => {
-      const lines = outputText(stdout)
-        .split("\n")
-        .map((line) => line.trim())
-      const entries = lines.reduce<{ path?: string; branch?: string }[]>((acc, line) => {
-        if (!line) return acc
-        if (line.startsWith("worktree ")) {
-          acc.push({ path: line.slice("worktree ".length).trim() })
-          return acc
-        }
-        const current = acc[acc.length - 1]
-        if (!current) return acc
-        if (line.startsWith("branch ")) {
-          current.branch = line.slice("branch ".length).trim()
-        }
-        return acc
-      }, [])
+    const directory = Path.from(input.directory, { label: "worktree directory" })
+    const target = await Path.physical(directory)
 
-      return (async () => {
-        for (const item of entries) {
-          if (!item.path) continue
-          const key = await canonical(item.path)
-          if (key === directory) return item
-        }
-      })()
-    }
-
-    const clean = (target: string) =>
+    const clean = (target: PrettyPath) =>
       fs
         .rm(target, {
           recursive: true,
@@ -477,7 +476,7 @@ export namespace Worktree {
           throw new RemoveFailedError({ message: message || "Failed to remove git worktree directory" })
         })
 
-    const stop = async (target: string) => {
+    const stop = async (target: PrettyPath) => {
       if (!(await exists(target))) return
       await git(["fsmonitor--daemon", "stop"], { cwd: target })
     }
@@ -487,13 +486,13 @@ export namespace Worktree {
       throw new RemoveFailedError({ message: errorText(list) || "Failed to read git worktrees" })
     }
 
-    const entry = await locate(list.stdout)
+    const entry = await locate(list.stdout, target)
 
-    if (!entry?.path) {
-      const directoryExists = await exists(directory)
+    if (!entry) {
+      const directoryExists = await exists(target)
       if (directoryExists) {
-        await stop(directory)
-        await clean(directory)
+        await stop(target)
+        await clean(target)
       }
       return true
     }
@@ -510,8 +509,8 @@ export namespace Worktree {
         })
       }
 
-      const stale = await locate(next.stdout)
-      if (stale?.path) {
+      const stale = await locate(next.stdout, target)
+      if (stale) {
         throw new RemoveFailedError({ message: errorText(removed) || "Failed to remove git worktree" })
       }
     }
@@ -534,9 +533,10 @@ export namespace Worktree {
       throw new NotGitError({ message: "Worktrees are only supported for git projects" })
     }
 
-    const directory = await canonical(input.directory)
-    const primary = await canonical(Instance.worktree)
-    if (directory === primary) {
+    const directory = Path.from(input.directory, { label: "worktree directory" })
+    const targetKey = await Path.physicalKey(directory)
+    const primary = await Path.physicalKey(Instance.worktree)
+    if (targetKey === primary) {
       throw new ResetFailedError({ message: "Cannot reset the primary workspace" })
     }
 
@@ -545,31 +545,8 @@ export namespace Worktree {
       throw new ResetFailedError({ message: errorText(list) || "Failed to read git worktrees" })
     }
 
-    const lines = outputText(list.stdout)
-      .split("\n")
-      .map((line) => line.trim())
-    const entries = lines.reduce<{ path?: string; branch?: string }[]>((acc, line) => {
-      if (!line) return acc
-      if (line.startsWith("worktree ")) {
-        acc.push({ path: line.slice("worktree ".length).trim() })
-        return acc
-      }
-      const current = acc[acc.length - 1]
-      if (!current) return acc
-      if (line.startsWith("branch ")) {
-        current.branch = line.slice("branch ".length).trim()
-      }
-      return acc
-    }, [])
-
-    const entry = await (async () => {
-      for (const item of entries) {
-        if (!item.path) continue
-        const key = await canonical(item.path)
-        if (key === directory) return item
-      }
-    })()
-    if (!entry?.path) {
+    const entry = await locate(list.stdout, directory)
+    if (!entry) {
       throw new ResetFailedError({ message: "Worktree not found" })
     }
 
@@ -617,10 +594,6 @@ export namespace Worktree {
       if (fetch.exitCode !== 0) {
         throw new ResetFailedError({ message: errorText(fetch) || `Failed to fetch ${target}` })
       }
-    }
-
-    if (!entry.path) {
-      throw new ResetFailedError({ message: "Worktree path not found" })
     }
 
     const worktreePath = entry.path

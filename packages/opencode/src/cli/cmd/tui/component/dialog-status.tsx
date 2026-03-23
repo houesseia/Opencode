@@ -1,9 +1,10 @@
 import { TextAttributes } from "@opentui/core"
-import { fileURLToPath } from "bun"
 import { useTheme } from "../context/theme"
 import { useDialog } from "@tui/ui/dialog"
 import { useSync } from "@tui/context/sync"
 import { For, Match, Switch, Show, createMemo } from "solid-js"
+import { Path } from "@/path/path"
+import { formatPath, plugin } from "../util/path"
 
 export type DialogStatusProps = {}
 
@@ -11,31 +12,13 @@ export function DialogStatus() {
   const sync = useSync()
   const { theme } = useTheme()
   const dialog = useDialog()
+  const platform = createMemo(() => Path.platform(sync.data.path.os))
 
   const enabledFormatters = createMemo(() => sync.data.formatter.filter((f) => f.enabled))
 
   const plugins = createMemo(() => {
     const list = sync.data.config.plugin ?? []
-    const result = list.map((value) => {
-      if (value.startsWith("file://")) {
-        const path = fileURLToPath(value)
-        const parts = path.split("/")
-        const filename = parts.pop() || path
-        if (!filename.includes(".")) return { name: filename }
-        const basename = filename.split(".")[0]
-        if (basename === "index") {
-          const dirname = parts.pop()
-          const name = dirname || basename
-          return { name }
-        }
-        return { name: basename }
-      }
-      const index = value.lastIndexOf("@")
-      if (index <= 0) return { name: value, version: "latest" }
-      const name = value.substring(0, index)
-      const version = value.substring(index + 1)
-      return { name, version }
-    })
+    const result = list.map((value) => plugin(value))
     return result.toSorted((a, b) => a.name.localeCompare(b.name))
   })
 
@@ -110,7 +93,10 @@ export function DialogStatus() {
                   •
                 </text>
                 <text fg={theme.text} wrapMode="word">
-                  <b>{item.id}</b> <span style={{ fg: theme.textMuted }}>{item.root}</span>
+                  <b>{item.id}</b>{" "}
+                  <span style={{ fg: theme.textMuted }}>
+                    {formatPath(item.root, { home: sync.data.path.home, platform: platform() })}
+                  </span>
                 </text>
               </box>
             )}

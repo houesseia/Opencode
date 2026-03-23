@@ -5,6 +5,16 @@ import { win32DisableProcessedInput, win32InstallCtrlCGuard } from "./win32"
 import { TuiConfig } from "@/config/tui"
 import { Instance } from "@/project/instance"
 import { existsSync } from "fs"
+import * as Dir from "../dir"
+
+function local(url: string) {
+  try {
+    const host = new URL(url).hostname
+    return host === "localhost" || host === "127.0.0.1" || host === "::1"
+  } catch {
+    return false
+  }
+}
 
 export const AttachCommand = cmd({
   command: "attach <url>",
@@ -43,6 +53,8 @@ export const AttachCommand = cmd({
     const unguard = win32InstallCtrlCGuard()
     try {
       win32DisableProcessedInput()
+      const root = Dir.cwd()
+      const nearby = local(args.url)
 
       if (args.fork && !args.continue && !args.session) {
         UI.error("--fork requires --continue or --session")
@@ -52,12 +64,14 @@ export const AttachCommand = cmd({
 
       const directory = (() => {
         if (!args.dir) return undefined
+        const next = Dir.dir(args.dir, { cwd: root, remote: !nearby })
+        if (!nearby) return next
         try {
-          process.chdir(args.dir)
-          return process.cwd()
+          process.chdir(next)
+          return next
         } catch {
           // If the directory doesn't exist locally (remote attach), pass it through.
-          return args.dir
+          return Dir.dir(args.dir, { cwd: root, remote: true })
         }
       })()
       const headers = (() => {
@@ -67,7 +81,7 @@ export const AttachCommand = cmd({
         return { Authorization: auth }
       })()
       const config = await Instance.provide({
-        directory: directory && existsSync(directory) ? directory : process.cwd(),
+        directory: nearby && directory && existsSync(directory) ? directory : root,
         fn: () => TuiConfig.get(),
       })
       await tui({

@@ -4,42 +4,41 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { useParams } from "@solidjs/router"
 import { Persist, persisted } from "@/utils/persist"
 import { createScopedCache } from "@/utils/scoped-cache"
+import { sessionScopeKey, sessionScopeParts } from "@/utils/session-key"
 import { uuid } from "@/utils/uuid"
 import type { SelectedLineRange } from "@/context/file"
+import { filePathKey, normalizeFilePath, type FilePath, type FilePathKey } from "@/context/file/path"
 
 export type LineComment = {
   id: string
-  file: string
+  file: FilePath
   selection: SelectedLineRange
   comment: string
   time: number
 }
 
-type CommentFocus = { file: string; id: string }
+type CommentFocus = { file: FilePath; id: string }
 
-const WORKSPACE_KEY = "__workspace__"
 const MAX_COMMENT_SESSIONS = 20
 
-function sessionKey(dir: string, id: string | undefined) {
-  return `${dir}\n${id ?? WORKSPACE_KEY}`
-}
-
-function decodeSessionKey(key: string) {
-  const split = key.lastIndexOf("\n")
-  if (split < 0) return { dir: key, id: WORKSPACE_KEY }
-  return {
-    dir: key.slice(0, split),
-    id: key.slice(split + 1),
-  }
-}
-
 type CommentStore = {
-  comments: Record<string, LineComment[]>
+  comments: Record<FilePathKey, LineComment[]>
 }
 
-function aggregate(comments: Record<string, LineComment[]>) {
-  return Object.keys(comments)
-    .flatMap((file) => comments[file] ?? [])
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const text = (value: unknown) => (typeof value === "string" ? value : undefined)
+
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
+
+const normalizeFile = (file: FilePath) => normalizeFilePath(file)
+
+const commentKey = (file: FilePath) => filePathKey(file)
+
+function aggregate(comments: Record<FilePathKey, LineComment[]>) {
+  return Object.values(comments)
+    .flatMap((items) => items.map(cloneComment))
     .slice()
     .sort((a, b) => a.time - b.time)
 }
@@ -58,19 +57,70 @@ function cloneSelection(selection: SelectedLineRange): SelectedLineRange {
 function cloneComment(comment: LineComment): LineComment {
   return {
     ...comment,
+    file: normalizeFile(comment.file),
     selection: cloneSelection(comment.selection),
   }
 }
 
+function lineComment(value: unknown): LineComment | undefined {
+  if (!record(value)) return
+  const id = text(value.id)
+  const file = text(value.file)
+  const comment = text(value.comment)
+  const time = num(value.time)
+  if (!id || !file || comment === undefined || time === undefined) return
+  if (!record(value.selection)) return
+  const start = num(value.selection.start)
+  const end = num(value.selection.end)
+  if (start === undefined || end === undefined) return
+  const side = value.selection.side === "additions" || value.selection.side === "deletions" ? value.selection.side : undefined
+  const endSide =
+    value.selection.endSide === "additions" || value.selection.endSide === "deletions"
+      ? value.selection.endSide
+      : undefined
+  return cloneComment({
+    id,
+    file,
+    comment,
+    time,
+    selection: { start, end, ...(side ? { side } : {}), ...(endSide ? { endSide } : {}) },
+  })
+}
+
+function normalizeCommentMap(value: unknown) {
+  if (!record(value)) return {} as Record<FilePathKey, LineComment[]>
+
+  return Object.entries(value).reduce<Record<FilePathKey, LineComment[]>>((acc, [name, items]) => {
+    if (!Array.isArray(items)) return acc
+    const key = commentKey(name)
+    const next = items.map(lineComment).filter((item): item is LineComment => !!item)
+    if (next.length === 0) return acc
+    acc[key] = [...(acc[key] ?? []), ...next]
+    return acc
+  }, {})
+}
+
+export function migrateCommentStore(value: unknown) {
+  if (!record(value)) return value
+  if (!record(value.comments)) return value
+
+  const comments = normalizeCommentMap(value.comments)
+  return {
+    ...value,
+    comments,
+  }
+}
+
 function group(comments: LineComment[]) {
-  return comments.reduce<Record<string, LineComment[]>>((acc, comment) => {
-    const list = acc[comment.file]
+  return comments.reduce<Record<FilePathKey, LineComment[]>>((acc, comment) => {
+    const key = commentKey(comment.file)
+    const list = acc[key]
     const next = cloneComment(comment)
     if (list) {
       list.push(next)
       return acc
     }
-    acc[comment.file] = [next]
+    acc[key] = [next]
     return acc
   }, {})
 }
@@ -83,10 +133,13 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 
   const all = () => aggregate(store.comments)
 
+  const normalizeFocus = (value: CommentFocus | null) => (value ? { ...value, file: normalizeFile(value.file) } : null)
+
   const setRef = (
     key: "focus" | "active",
     value: CommentFocus | null | ((value: CommentFocus | null) => CommentFocus | null),
-  ) => setState(key, value)
+  ) =>
+    setState(key, (current) => normalizeFocus(typeof value === "function" ? value(current) : value))
 
   const setFocus = (value: CommentFocus | null | ((value: CommentFocus | null) => CommentFocus | null)) =>
     setRef("focus", value)
@@ -94,33 +147,44 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
   const setActive = (value: CommentFocus | null | ((value: CommentFocus | null) => CommentFocus | null)) =>
     setRef("active", value)
 
-  const list = (file: string) => store.comments[file] ?? []
+  const list = (file: FilePath) => {
+    return store.comments[commentKey(file)]?.map(cloneComment) ?? []
+  }
 
   const add = (input: Omit<LineComment, "id" | "time">) => {
+    const key = commentKey(input.file)
+    const file = store.comments[key]?.[0]?.file ?? normalizeFile(input.file)
     const next: LineComment = {
       id: uuid(),
       time: Date.now(),
       ...input,
+      file,
       selection: cloneSelection(input.selection),
     }
 
     batch(() => {
-      setStore("comments", input.file, (items) => [...(items ?? []), next])
-      setFocus({ file: input.file, id: next.id })
+      setStore("comments", key, (items) => [...(items ?? []), next])
+      setFocus({ file, id: next.id })
     })
 
     return next
   }
 
-  const remove = (file: string, id: string) => {
+  const remove = (file: FilePath, id: string) => {
+    const key = commentKey(file)
+
     batch(() => {
-      setStore("comments", file, (items) => (items ?? []).filter((item) => item.id !== id))
-      setFocus((current) => (current?.file === file && current.id === id ? null : current))
+      setStore("comments", key, (items) => (items ?? []).filter((item) => item.id !== id))
+      setFocus((current) =>
+        current && commentKey(current.file) === key && current.id === id ? null : current,
+      )
     })
   }
 
-  const update = (file: string, id: string, comment: string) => {
-    setStore("comments", file, (items) =>
+  const update = (file: FilePath, id: string, comment: string) => {
+    const key = commentKey(file)
+
+    setStore("comments", key, (items) =>
       (items ?? []).map((item) => {
         if (item.id !== id) return item
         return { ...item, comment }
@@ -162,15 +226,16 @@ function createCommentSessionState(store: Store<CommentStore>, setStore: SetStor
 }
 
 export function createCommentSessionForTest(comments: Record<string, LineComment[]> = {}) {
-  const [store, setStore] = createStore<CommentStore>({ comments })
+  const [store, setStore] = createStore<CommentStore>({ comments: normalizeCommentMap(comments) })
   return createCommentSessionState(store, setStore)
 }
 
 function createCommentSession(dir: string, id: string | undefined) {
-  const legacy = `${dir}/comments${id ? "/" + id : ""}.v1`
-
   const [store, setStore, _, ready] = persisted(
-    Persist.scoped(dir, id, "comments", [legacy]),
+    {
+      ...Persist.scoped(dir, id, "comments", Persist.legacyScoped(dir, id, "comments", "v1")),
+      migrate: migrateCommentStore,
+    },
     createStore<CommentStore>({
       comments: {},
     }),
@@ -202,9 +267,9 @@ export const { use: useComments, provider: CommentsProvider } = createSimpleCont
     const params = useParams()
     const cache = createScopedCache(
       (key) => {
-        const decoded = decodeSessionKey(key)
+        const decoded = sessionScopeParts(key)
         return createRoot((dispose) => ({
-          value: createCommentSession(decoded.dir, decoded.id === WORKSPACE_KEY ? undefined : decoded.id),
+          value: createCommentSession(decoded.dir, decoded.id),
           dispose,
         }))
       },
@@ -217,7 +282,7 @@ export const { use: useComments, provider: CommentsProvider } = createSimpleCont
     onCleanup(() => cache.clear())
 
     const load = (dir: string, id: string | undefined) => {
-      const key = sessionKey(dir, id)
+      const key = sessionScopeKey(dir, id)
       return cache.get(key).value
     }
 
@@ -225,11 +290,11 @@ export const { use: useComments, provider: CommentsProvider } = createSimpleCont
 
     return {
       ready: () => session().ready(),
-      list: (file: string) => session().list(file),
+      list: (file: FilePath) => session().list(file),
       all: () => session().all(),
       add: (input: Omit<LineComment, "id" | "time">) => session().add(input),
-      remove: (file: string, id: string) => session().remove(file, id),
-      update: (file: string, id: string, comment: string) => session().update(file, id, comment),
+      remove: (file: FilePath, id: string) => session().remove(file, id),
+      update: (file: FilePath, id: string, comment: string) => session().update(file, id, comment),
       replace: (comments: LineComment[]) => session().replace(comments),
       clear: () => session().clear(),
       focus: () => session().focus(),

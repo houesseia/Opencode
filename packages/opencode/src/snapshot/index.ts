@@ -6,6 +6,8 @@ import z from "zod"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { AppFileSystem } from "@/filesystem"
+import { Path } from "@/path/path"
+import type { PathKey } from "@/path/schema"
 import { Config } from "../config/config"
 import { Global } from "../global"
 import { Log } from "../util/log"
@@ -192,7 +194,7 @@ export namespace Snapshot {
                   .split("\n")
                   .map((x) => x.trim())
                   .filter(Boolean)
-                  .map((x) => path.join(state.worktree, x).replaceAll("\\", "/")),
+                  .map((x) => Path.pretty(x, { cwd: state.worktree })),
               }
             })
 
@@ -217,17 +219,18 @@ export namespace Snapshot {
             })
 
             const revert = Effect.fnUntraced(function* (patches: Snapshot.Patch[]) {
-              const seen = new Set<string>()
+              const seen = new Set<PathKey>()
               for (const item of patches) {
                 for (const file of item.files) {
-                  if (seen.has(file)) continue
-                  seen.add(file)
+                  const id = Path.key(file)
+                  if (seen.has(id)) continue
+                  seen.add(id)
+                  const rel = Path.rel(state.worktree, file)
                   log.info("reverting", { file, hash: item.hash })
-                  const result = yield* git([...core, ...args(["checkout", item.hash, "--", file])], {
+                  const result = yield* git([...core, ...args(["checkout", item.hash, "--", rel])], {
                     cwd: state.worktree,
                   })
                   if (result.code !== 0) {
-                    const rel = path.relative(state.worktree, file)
                     const tree = yield* git([...core, ...args(["ls-tree", item.hash, "--", rel])], {
                       cwd: state.worktree,
                     })
@@ -298,7 +301,7 @@ export namespace Snapshot {
                 const additions = binary ? 0 : parseInt(adds)
                 const deletions = binary ? 0 : parseInt(dels)
                 result.push({
-                  file,
+                  file: Path.repo(file),
                   before,
                   after,
                   additions: Number.isFinite(additions) ? additions : 0,

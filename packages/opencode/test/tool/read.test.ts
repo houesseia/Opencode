@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
 import { ReadTool } from "../../src/tool/read"
 import { Instance } from "../../src/project/instance"
@@ -7,6 +8,7 @@ import { tmpdir } from "../fixture/fixture"
 import { Permission } from "../../src/permission"
 import { Agent } from "../../src/agent/agent"
 import { SessionID, MessageID } from "../../src/session/schema"
+import { win } from "../lib/windows-path"
 
 const FIXTURES_DIR = path.join(import.meta.dir, "fixtures")
 
@@ -23,6 +25,10 @@ const ctx = {
   messages: [],
   metadata: () => {},
   ask: async () => {},
+}
+
+async function link(target: string, alias: string) {
+  await fs.symlink(target, alias, process.platform === "win32" ? "junction" : "dir")
 }
 
 describe("tool.read external_directory permission", () => {
@@ -152,6 +158,68 @@ describe("tool.read external_directory permission", () => {
         await read.execute({ filePath: path.join(tmp.path, "internal.txt") }, testCtx)
         const extDirReq = requests.find((r) => r.permission === "external_directory")
         expect(extDirReq).toBeUndefined()
+      },
+    })
+  })
+
+  test("asks for external_directory permission when reading through symlink escape", async () => {
+    await using outerTmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "secret.txt"), "secret data")
+      },
+    })
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await link(outerTmp.path, path.join(dir, "link"))
+      },
+    })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const read = await ReadTool.init()
+        const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+        const testCtx = {
+          ...ctx,
+          ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
+            requests.push(req)
+          },
+        }
+        const result = await read.execute({ filePath: path.join(tmp.path, "link", "secret.txt") }, testCtx)
+        const extDirReq = requests.find((r) => r.permission === "external_directory")
+        expect(result.output).toContain("secret data")
+        expect(extDirReq).toBeDefined()
+        expect(extDirReq!.patterns).toContain(path.join(outerTmp.path, "*").replaceAll("\\", "/"))
+      },
+    })
+  })
+
+  test("canonicalizes external_directory permission across Windows aliases", async () => {
+    if (process.platform !== "win32") return
+    await using outerTmp = await tmpdir()
+    await using tmp = await tmpdir({ git: true })
+    const expected = path.join(outerTmp.path, "*").replaceAll("\\", "/")
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const read = await ReadTool.init()
+        for (const item of win(path.join(outerTmp.path, "secret.txt"))) {
+          const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+          const stop = new Error("stop")
+          const testCtx = {
+            ...ctx,
+            ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
+              requests.push(req)
+              if (req.permission === "external_directory") throw stop
+            },
+          }
+
+          await expect(read.execute({ filePath: item.path }, testCtx)).rejects.toBe(stop)
+          const extDirReq = requests.find((r) => r.permission === "external_directory")
+          expect(extDirReq).toBeDefined()
+          expect(extDirReq!.patterns).toEqual([expected])
+        }
       },
     })
   })

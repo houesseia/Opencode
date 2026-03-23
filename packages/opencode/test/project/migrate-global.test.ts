@@ -5,9 +5,12 @@ import { SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
 import { ProjectID } from "../../src/project/schema"
 import { SessionID } from "../../src/session/schema"
+import { PrettyPath } from "../../src/path/schema"
 import { Log } from "../../src/util/log"
+import { PathMigration } from "../../src/path/migrate"
 import { $ } from "bun"
 import { tmpdir } from "../fixture/fixture"
+import path from "path"
 
 Log.init({ print: false })
 
@@ -24,7 +27,7 @@ function seed(opts: { id: SessionID; dir: string; project: ProjectID }) {
         id: opts.id,
         project_id: opts.project,
         slug: opts.id,
-        directory: opts.dir,
+        directory: PrettyPath.make(opts.dir),
         title: "test",
         version: "0.0.0-test",
         time_created: now,
@@ -38,12 +41,12 @@ function ensureGlobal() {
   Database.use((db) =>
     db
       .insert(ProjectTable)
-      .values({
-        id: ProjectID.global,
-        worktree: "/",
-        time_created: Date.now(),
-        time_updated: Date.now(),
-        sandboxes: [],
+        .values({
+          id: ProjectID.global,
+          worktree: PrettyPath.make("/"),
+          time_created: Date.now(),
+          time_updated: Date.now(),
+          sandboxes: [],
       })
       .onConflictDoNothing()
       .run(),
@@ -117,6 +120,33 @@ describe("migrateFromGlobal", () => {
     const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
     expect(row).toBeDefined()
     expect(row!.project_id).toBe(ProjectID.global)
+  })
+
+  test("migrates sessions after path normalization rewrites equivalent directories", async () => {
+    await using tmp = await tmpdir()
+    await $`git init`.cwd(tmp.path).quiet()
+    await $`git config user.name "Test"`.cwd(tmp.path).quiet()
+    await $`git config user.email "test@opencode.test"`.cwd(tmp.path).quiet()
+    const { project: pre } = await Project.fromDirectory(tmp.path)
+    expect(pre.id).toBe(ProjectID.global)
+
+    const id = uid()
+    seed({
+      id,
+      dir: `${tmp.path}${path.sep}work${path.sep}..`,
+      project: ProjectID.global,
+    })
+
+    await PathMigration.run({ force: true, marker: path.join(tmp.path, "path-migration.json") })
+
+    await $`git commit --allow-empty -m "root"`.cwd(tmp.path).quiet()
+
+    const { project } = await Project.fromDirectory(tmp.path)
+    expect(project.id).not.toBe(ProjectID.global)
+
+    const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
+    expect(row).toBeDefined()
+    expect(row!.project_id).toBe(project.id)
   })
 
   test("does not steal sessions from unrelated directories", async () => {

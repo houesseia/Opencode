@@ -12,6 +12,7 @@ import { Tabs } from "@opencode-ai/ui/tabs"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { showToast } from "@opencode-ai/ui/toast"
 import { selectionFromLines, useFile, type FileSelection, type SelectedLineRange } from "@/context/file"
+import { filePathEqual, type FilePath, type FileTabId } from "@/context/file/path"
 import { useComments } from "@/context/comments"
 import { useLanguage } from "@/context/language"
 import { usePrompt } from "@/context/prompt"
@@ -52,7 +53,7 @@ function FileCommentMenu(props: {
   )
 }
 
-export function FileTabContent(props: { tab: string }) {
+export function FileTabContent(props: { tab: FileTabId }) {
   const file = useFile()
   const comments = useComments()
   const language = useLanguage()
@@ -62,7 +63,7 @@ export function FileTabContent(props: { tab: string }) {
   const activeFileTab = createSessionTabs({
     tabs,
     pathFromTab: file.pathFromTab,
-    normalizeTab: (tab) => (tab.startsWith("file://") ? file.tab(tab) : tab),
+    normalizeTab: file.normalizeTab,
   }).activeFileTab
 
   let scroll: HTMLDivElement | undefined
@@ -79,6 +80,11 @@ export function FileTabContent(props: { tab: string }) {
   }
 
   const path = createMemo(() => file.pathFromTab(props.tab))
+  const label = createMemo(() => {
+    const p = path()
+    if (!p) return ""
+    return file.display(p)
+  })
   const state = createMemo(() => {
     const p = path()
     if (!p) return
@@ -101,7 +107,7 @@ export function FileTabContent(props: { tab: string }) {
   }
 
   const addCommentToContext = (input: {
-    file: string
+    file: FilePath
     selection: SelectedLineRange
     comment: string
     preview?: string
@@ -111,7 +117,7 @@ export function FileTabContent(props: { tab: string }) {
     const preview =
       input.preview ??
       (() => {
-        if (input.file === path()) return selectionPreview(contents(), selection)
+        if (filePathEqual(input.file, path())) return selectionPreview(contents(), selection)
         const source = file.get(input.file)?.content?.content
         if (!source) return undefined
         return selectionPreview(source, selection)
@@ -135,20 +141,20 @@ export function FileTabContent(props: { tab: string }) {
 
   const updateCommentInContext = (input: {
     id: string
-    file: string
+    file: FilePath
     selection: SelectedLineRange
     comment: string
   }) => {
     comments.update(input.file, input.id, input.comment)
     const preview =
-      input.file === path() ? selectionPreview(contents(), selectionFromLines(input.selection)) : undefined
+      filePathEqual(input.file, path()) ? selectionPreview(contents(), selectionFromLines(input.selection)) : undefined
     prompt.context.updateComment(input.file, input.id, {
       comment: input.comment,
       ...(preview ? { preview } : {}),
     })
   }
 
-  const removeCommentFromContext = (input: { id: string; file: string }) => {
+  const removeCommentFromContext = (input: { id: string; file: FilePath }) => {
     comments.remove(input.file, input.id)
     prompt.context.removeComment(input.file, input.id)
   }
@@ -393,7 +399,7 @@ export function FileTabContent(props: { tab: string }) {
         component={fileComponent}
         mode="text"
         file={{
-          name: path() ?? "",
+          name: label(),
           contents: source,
           cacheKey: cacheKey(),
         }}

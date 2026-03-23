@@ -1,12 +1,14 @@
-const disposers = new Set<(directory: string) => Promise<void>>()
+import type { PrettyPath } from "@/path/schema"
 
-export function registerDisposer(disposer: (directory: string) => Promise<void>) {
+const disposers = new Set<(directory: PrettyPath) => Promise<void>>()
+
+export function registerDisposer(disposer: (directory: PrettyPath) => Promise<void>) {
   disposers.add(disposer)
   return () => {
     disposers.delete(disposer)
   }
 }
 
-export async function disposeInstance(directory: string) {
+export async function disposeInstance(directory: PrettyPath) {
   await Promise.allSettled([...disposers].map((disposer) => disposer(directory)))
 }

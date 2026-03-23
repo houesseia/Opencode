@@ -1,19 +1,17 @@
 import { Bus } from "@/bus"
 import { BusEvent } from "@/bus/bus-event"
 import { Config } from "@/config/config"
+import { Path } from "@/path/path"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { ProjectID } from "@/project/schema"
-import { Instance } from "@/project/instance"
 import { MessageID, SessionID } from "@/session/schema"
 import { PermissionTable } from "@/session/session.sql"
 import { Database, eq } from "@/storage/db"
 import { Log } from "@/util/log"
 import { Wildcard } from "@/util/wildcard"
 import { Deferred, Effect, Layer, Schema, ServiceMap } from "effect"
-import os from "os"
 import z from "zod"
-import { evaluate as evalRule } from "./evaluate"
 import { PermissionID } from "./schema"
 
 export namespace Permission {
@@ -131,8 +129,14 @@ export namespace Permission {
   }
 
   export function evaluate(permission: string, pattern: string, ...rulesets: Ruleset[]): Rule {
-    log.info("evaluate", { permission, pattern, ruleset: rulesets.flat() })
-    return evalRule(permission, pattern, ...rulesets)
+    const rules = rulesets.flat()
+    const text = normalize(permission, pattern)
+    log.info("evaluate", { permission, pattern: text, ruleset: rules })
+    const match = rules.findLast(
+      (rule) =>
+        Wildcard.match(permission, rule.permission) && Wildcard.match(text, normalize(permission, rule.pattern)),
+    )
+    return match ?? { action: "ask", permission, pattern: "*" }
   }
 
   export class Service extends ServiceMap.Service<Service, Interface>()("@opencode/Permission") {}
@@ -268,11 +272,12 @@ export namespace Permission {
   )
 
   function expand(pattern: string): string {
-    if (pattern.startsWith("~/")) return os.homedir() + pattern.slice(1)
-    if (pattern === "~") return os.homedir()
-    if (pattern.startsWith("$HOME/")) return os.homedir() + pattern.slice(5)
-    if (pattern.startsWith("$HOME")) return os.homedir() + pattern.slice(5)
-    return pattern
+    return Path.expand(pattern)
+  }
+
+  function normalize(permission: string, pattern: string) {
+    if (permission !== "external_directory") return pattern
+    return Path.canonical(pattern)
   }
 
   export function fromConfig(permission: Config.Permission) {
@@ -283,7 +288,11 @@ export namespace Permission {
         continue
       }
       ruleset.push(
-        ...Object.entries(value).map(([pattern, action]) => ({ permission: key, pattern: expand(pattern), action })),
+        ...Object.entries(value).map(([pattern, action]) => ({
+          permission: key,
+          pattern: normalize(key, expand(pattern)),
+          action,
+        })),
       )
     }
     return ruleset
@@ -320,3 +329,5 @@ export namespace Permission {
     return runPromise((s) => s.list())
   }
 }
+
+export import PermissionNext = Permission

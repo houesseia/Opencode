@@ -1,8 +1,9 @@
 import { batch, createMemo, onCleanup, onMount, type Accessor } from "solid-js"
 import { createStore } from "solid-js/store"
+import { FILE_TAB_PREFIX, type FilePath, type FileTabId } from "@/context/file/path"
 import { same } from "@/utils/same"
 
-const emptyTabs: string[] = []
+const emptyTabs: FileTabId[] = []
 
 type Tabs = {
   active: Accessor<string | undefined>
@@ -11,7 +12,7 @@ type Tabs = {
 
 type TabsInput = {
   tabs: Accessor<Tabs>
-  pathFromTab: (tab: string) => string | undefined
+  pathFromTab: (tab: string) => FilePath | undefined
   normalizeTab: (tab: string) => string
   review?: Accessor<boolean>
   hasReview?: Accessor<boolean>
@@ -22,16 +23,23 @@ export const getSessionKey = (dir: string | undefined, id: string | undefined) =
 export const createSessionTabs = (input: TabsInput) => {
   const review = input.review ?? (() => false)
   const hasReview = input.hasReview ?? (() => false)
+  const fileTab = (tab: string) => {
+    if (!input.pathFromTab(tab)) return
+    const next = input.normalizeTab(tab)
+    if (!next.startsWith(FILE_TAB_PREFIX)) return
+    return next as FileTabId
+  }
   const contextOpen = createMemo(() => input.tabs().active() === "context" || input.tabs().all().includes("context"))
   const openedTabs = createMemo(
     () => {
-      const seen = new Set<string>()
+      const seen = new Set<FileTabId>()
       return input
         .tabs()
         .all()
         .flatMap((tab) => {
           if (tab === "context" || tab === "review") return []
-          const value = input.pathFromTab(tab) ? input.normalizeTab(tab) : tab
+          const value = fileTab(tab)
+          if (!value) return []
           if (seen.has(value)) return []
           seen.add(value)
           return [value]
@@ -44,7 +52,9 @@ export const createSessionTabs = (input: TabsInput) => {
     const active = input.tabs().active()
     if (active === "context") return active
     if (active === "review" && review()) return active
-    if (active && input.pathFromTab(active)) return input.normalizeTab(active)
+
+    const file = active ? fileTab(active) : undefined
+    if (file) return file
 
     const first = openedTabs()[0]
     if (first) return first
@@ -54,12 +64,14 @@ export const createSessionTabs = (input: TabsInput) => {
   })
   const activeFileTab = createMemo(() => {
     const active = activeTab()
+    if (active === "context" || active === "review" || active === "empty") return
     if (!openedTabs().includes(active)) return
     return active
   })
   const closableTab = createMemo(() => {
     const active = activeTab()
     if (active === "context") return active
+    if (active === "review" || active === "empty") return
     if (!openedTabs().includes(active)) return
     return active
   })
@@ -95,12 +107,12 @@ export const focusTerminalById = (id: string) => {
 
 export const createOpenReviewFile = (input: {
   showAllFiles: () => void
-  tabForPath: (path: string) => string
+  tabForPath: (path: FilePath) => FileTabId
   openTab: (tab: string) => void
   setActive: (tab: string) => void
-  loadFile: (path: string) => any | Promise<void>
+  loadFile: (path: FilePath) => any | Promise<void>
 }) => {
-  return (path: string) => {
+  return (path: FilePath) => {
     batch(() => {
       input.showAllFiles()
       const maybePromise = input.loadFile(path)
@@ -118,12 +130,12 @@ export const createOpenReviewFile = (input: {
 export const createOpenSessionFileTab = (input: {
   normalizeTab: (tab: string) => string
   openTab: (tab: string) => void
-  pathFromTab: (tab: string) => string | undefined
-  loadFile: (path: string) => void
+  pathFromTab: (tab: string) => FilePath | undefined
+  loadFile: (path: FilePath) => void
   openReviewPanel: () => void
   setActive: (tab: string) => void
 }) => {
-  return (value: string) => {
+  return (value: FilePath | FileTabId) => {
     const next = input.normalizeTab(value)
     input.openTab(next)
 

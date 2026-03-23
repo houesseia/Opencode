@@ -3,6 +3,7 @@ import { createStore, produce, reconcile } from "solid-js/store"
 import { Binary } from "@opencode-ai/util/binary"
 import { retry } from "@opencode-ai/util/retry"
 import { createSimpleContext } from "@opencode-ai/ui/context"
+import { workspacePathKey } from "@/context/file/path"
 import {
   clearSessionPrefetch,
   getSessionPrefetch,
@@ -10,6 +11,7 @@ import {
   setSessionPrefetch,
 } from "./global-sync/session-prefetch"
 import { useGlobalSync } from "./global-sync"
+import { normalizeSessionDiffs } from "./global-sync/event-reducer"
 import { useSDK } from "./sdk"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
@@ -28,7 +30,9 @@ function runInflight(map: Map<string, Promise<void>>, key: string, task: () => P
   return promise
 }
 
-const keyFor = (directory: string, id: string) => `${directory}\n${id}`
+const dir = (directory: string) => workspacePathKey(directory)
+
+const keyFor = (directory: string, id: string) => `${dir(directory)}\n${id}`
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -227,6 +231,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     ]
 
     const seenFor = (directory: string) => {
+      directory = dir(directory)
       const existing = seen.get(directory)
       if (existing) {
         seen.delete(directory)
@@ -308,7 +313,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       }
     }
 
-    const tracked = (directory: string, sessionID: string) => seen.get(directory)?.has(sessionID) ?? false
+    const tracked = (directory: string, sessionID: string) => seen.get(dir(directory))?.has(sessionID) ?? false
 
     const loadMessages = async (input: {
       directory: string
@@ -506,7 +511,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
           return runInflight(inflightDiff, key, () =>
             retry(() => client.session.diff({ sessionID })).then((diff) => {
               if (!tracked(directory, sessionID)) return
-              setStore("session_diff", sessionID, reconcile(diff.data ?? [], { key: "file" }))
+              setStore("session_diff", sessionID, reconcile(normalizeSessionDiffs(diff.data ?? []), { key: "file" }))
             }),
           )
         },

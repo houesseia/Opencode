@@ -2,9 +2,11 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { checksum } from "@opencode-ai/util/encode"
 import { useParams } from "@solidjs/router"
 import { batch, createMemo, createRoot, getOwner, onCleanup } from "solid-js"
-import { createStore, type SetStoreFunction } from "solid-js/store"
+import { createStore, type SetStoreFunction, type Store } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
+import { filePathEqual, filePathKey, normalizeFilePath, type FilePath } from "@/context/file/path"
 import { Persist, persisted } from "@/utils/persist"
+import { sessionScopeKey } from "@/utils/session-key"
 
 interface PartBase {
   content: string
@@ -18,7 +20,7 @@ export interface TextPart extends PartBase {
 
 export interface FileAttachmentPart extends PartBase {
   type: "file"
-  path: string
+  path: FilePath
   selection?: FileSelection
 }
 
@@ -40,7 +42,7 @@ export type Prompt = ContentPart[]
 
 export type FileContextItem = {
   type: "file"
-  path: string
+  path: FilePath
   selection?: FileSelection
   comment?: string
   commentID?: string
@@ -65,7 +67,7 @@ function isPartEqual(partA: ContentPart, partB: ContentPart) {
     case "text":
       return partB.type === "text" && partA.content === partB.content
     case "file":
-      return partB.type === "file" && partA.path === partB.path && isSelectionEqual(partA.selection, partB.selection)
+      return partB.type === "file" && filePathEqual(partA.path, partB.path) && isSelectionEqual(partA.selection, partB.selection)
     case "agent":
       return partB.type === "agent" && partA.name === partB.name
     case "image":
@@ -101,10 +103,9 @@ function clonePrompt(prompt: Prompt): Prompt {
 }
 
 function contextItemKey(item: ContextItem) {
-  if (item.type !== "file") return item.type
   const start = item.selection?.startLine
   const end = item.selection?.endLine
-  const key = `${item.type}:${item.path}:${start}:${end}`
+  const key = `${item.type}:${filePathKey(item.path)}:${start}:${end}`
 
   if (item.commentID) {
     return `${key}:c=${item.commentID}`
@@ -116,18 +117,51 @@ function contextItemKey(item: ContextItem) {
   return `${key}:c=${digest.slice(0, 8)}`
 }
 
-function isCommentItem(item: ContextItem | (ContextItem & { key: string })) {
-  return item.type === "file" && !!item.comment?.trim()
+function normalizeContextItem(item: ContextItem & { key?: string }) {
+  const path = normalizeFilePath(item.path)
+  const next = { ...item, path }
+  return { ...next, key: contextItemKey(next) }
+}
+
+function isContextItem(value: unknown): value is ContextItem & { key?: string } {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "type" in value &&
+    value.type === "file" &&
+    "path" in value &&
+    typeof value.path === "string"
+  )
+}
+
+function migratePromptStore(value: unknown) {
+  if (!value || typeof value !== "object") return value
+  if (!("context" in value)) return value
+  const context = (value as { context?: { items?: unknown } }).context
+  if (!context || !Array.isArray(context.items)) return value
+  return {
+    ...value,
+    context: {
+      ...context,
+      items: context.items.filter(isContextItem).map(normalizeContextItem),
+    },
+  }
+}
+
+function isCommentItem(item: ContextItem & { key: string }) {
+  return !!item.comment?.trim()
+}
+
+type PromptStore = {
+  prompt: Prompt
+  cursor?: number
+  context: {
+    items: (ContextItem & { key: string })[]
+  }
 }
 
 function createPromptActions(
-  setStore: SetStoreFunction<{
-    prompt: Prompt
-    cursor?: number
-    context: {
-      items: (ContextItem & { key: string })[]
-    }
-  }>,
+  setStore: SetStoreFunction<PromptStore>,
 ) {
   return {
     set(prompt: Prompt, cursorPosition?: number) {
@@ -146,7 +180,6 @@ function createPromptActions(
   }
 }
 
-const WORKSPACE_KEY = "__workspace__"
 const MAX_PROMPT_SESSIONS = 20
 
 type PromptSession = ReturnType<typeof createPromptSession>
@@ -161,18 +194,81 @@ type PromptCacheEntry = {
   dispose: VoidFunction
 }
 
-function createPromptSession(dir: string, id: string | undefined) {
-  const legacy = `${dir}/prompt${id ? "/" + id : ""}.v2`
+function createPromptSessionState(store: Store<PromptStore>, setStore: SetStoreFunction<PromptStore>) {
+  const actions = createPromptActions(setStore)
 
+  return {
+    current: createMemo(() => store.prompt),
+    cursor: createMemo(() => store.cursor),
+    dirty: createMemo(() => !isPromptEqual(store.prompt, DEFAULT_PROMPT)),
+    context: {
+      items: createMemo(() => store.context.items),
+      add(item: ContextItem) {
+        const next = normalizeContextItem(item)
+        const key = next.key
+        if (store.context.items.find((x) => x.key === key)) return
+        setStore("context", "items", (items) => [...items, next])
+      },
+      remove(key: string) {
+        setStore("context", "items", (items) => items.filter((x) => x.key !== key))
+      },
+      removeComment(path: FilePath, commentID: string) {
+        const file = normalizeFilePath(path)
+        setStore("context", "items", (items) =>
+          items.filter((item) => !(item.path === file && item.commentID === commentID)),
+        )
+      },
+      updateComment(path: FilePath, commentID: string, next: Partial<FileContextItem> & { comment?: string }) {
+        const file = normalizeFilePath(path)
+        setStore("context", "items", (items) =>
+          items.map((item) => {
+            if (item.path !== file || item.commentID !== commentID) return item
+            return normalizeContextItem({ ...item, ...next })
+          }),
+        )
+      },
+      replaceComments(items: FileContextItem[]) {
+        setStore("context", "items", (current) => [
+          ...current.filter((item) => !isCommentItem(item)),
+          ...items.map(normalizeContextItem),
+        ])
+      },
+    },
+    set: actions.set,
+    reset: actions.reset,
+  }
+}
+
+export function createPromptSessionForTest(input?: Partial<PromptStore>) {
+  const [store, setStore] = createStore<PromptStore>({
+    prompt: clonePrompt(input?.prompt ?? DEFAULT_PROMPT),
+    cursor: input?.cursor,
+    context: {
+      items: input?.context?.items?.map(normalizeContextItem) ?? [],
+    },
+  })
+
+  const session = createPromptSessionState(store, setStore)
+
+  return {
+    ...session,
+    current: () => store.prompt,
+    cursor: () => store.cursor,
+    dirty: () => !isPromptEqual(store.prompt, DEFAULT_PROMPT),
+    context: {
+      ...session.context,
+      items: () => store.context.items,
+    },
+  }
+}
+
+function createPromptSession(dir: string, id: string | undefined) {
   const [store, setStore, _, ready] = persisted(
-    Persist.scoped(dir, id, "prompt", [legacy]),
-    createStore<{
-      prompt: Prompt
-      cursor?: number
-      context: {
-        items: (ContextItem & { key: string })[]
-      }
-    }>({
+    {
+      ...Persist.scoped(dir, id, "prompt", Persist.legacyScoped(dir, id, "prompt", "v2")),
+      migrate: migratePromptStore,
+    },
+    createStore<PromptStore>({
       prompt: clonePrompt(DEFAULT_PROMPT),
       cursor: undefined,
       context: {
@@ -181,46 +277,11 @@ function createPromptSession(dir: string, id: string | undefined) {
     }),
   )
 
-  const actions = createPromptActions(setStore)
+  const session = createPromptSessionState(store, setStore)
 
   return {
     ready,
-    current: createMemo(() => store.prompt),
-    cursor: createMemo(() => store.cursor),
-    dirty: createMemo(() => !isPromptEqual(store.prompt, DEFAULT_PROMPT)),
-    context: {
-      items: createMemo(() => store.context.items),
-      add(item: ContextItem) {
-        const key = contextItemKey(item)
-        if (store.context.items.find((x) => x.key === key)) return
-        setStore("context", "items", (items) => [...items, { key, ...item }])
-      },
-      remove(key: string) {
-        setStore("context", "items", (items) => items.filter((x) => x.key !== key))
-      },
-      removeComment(path: string, commentID: string) {
-        setStore("context", "items", (items) =>
-          items.filter((item) => !(item.type === "file" && item.path === path && item.commentID === commentID)),
-        )
-      },
-      updateComment(path: string, commentID: string, next: Partial<FileContextItem> & { comment?: string }) {
-        setStore("context", "items", (items) =>
-          items.map((item) => {
-            if (item.type !== "file" || item.path !== path || item.commentID !== commentID) return item
-            const value = { ...item, ...next }
-            return { ...value, key: contextItemKey(value) }
-          }),
-        )
-      },
-      replaceComments(items: FileContextItem[]) {
-        setStore("context", "items", (current) => [
-          ...current.filter((item) => !isCommentItem(item)),
-          ...items.map((item) => ({ ...item, key: contextItemKey(item) })),
-        ])
-      },
-    },
-    set: actions.set,
-    reset: actions.reset,
+    ...session,
   }
 }
 
@@ -252,7 +313,7 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
 
     const owner = getOwner()
     const load = (dir: string, id: string | undefined) => {
-      const key = `${dir}:${id ?? WORKSPACE_KEY}`
+      const key = sessionScopeKey(dir, id)
       const existing = cache.get(key)
       if (existing) {
         cache.delete(key)
@@ -285,8 +346,8 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
         items: () => session().context.items(),
         add: (item: ContextItem) => session().context.add(item),
         remove: (key: string) => session().context.remove(key),
-        removeComment: (path: string, commentID: string) => session().context.removeComment(path, commentID),
-        updateComment: (path: string, commentID: string, next: Partial<FileContextItem> & { comment?: string }) =>
+        removeComment: (path: FilePath, commentID: string) => session().context.removeComment(path, commentID),
+        updateComment: (path: FilePath, commentID: string, next: Partial<FileContextItem> & { comment?: string }) =>
           session().context.updateComment(path, commentID, next),
         replaceComments: (items: FileContextItem[]) => session().context.replaceComments(items),
       },

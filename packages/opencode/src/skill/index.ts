@@ -1,4 +1,3 @@
-import os from "os"
 import path from "path"
 import { pathToFileURL } from "url"
 import z from "zod"
@@ -10,6 +9,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { Flag } from "@/flag/flag"
 import { Global } from "@/global"
+import { Path } from "@/path/path"
 import { Permission } from "@/permission"
 import { Filesystem } from "@/util/filesystem"
 import { Config } from "../config/config"
@@ -146,8 +146,7 @@ export namespace Skill {
 
       const cfg = await Config.get()
       for (const item of cfg.skills?.paths ?? []) {
-        const expanded = item.startsWith("~/") ? path.join(os.homedir(), item.slice(2)) : item
-        const dir = path.isAbsolute(expanded) ? expanded : path.join(directory, expanded)
+        const dir = Path.pretty(Path.expand(item), { cwd: directory })
         if (!(await Filesystem.isDir(dir))) {
           log.warn("skill path not found", { path: dir })
           continue

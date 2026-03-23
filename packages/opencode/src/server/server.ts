@@ -37,7 +37,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status"
 import { websocket } from "hono/bun"
 import { HTTPException } from "hono/http-exception"
 import { errors } from "./error"
-import { Filesystem } from "@/util/filesystem"
+import { Path } from "@/path/path"
 import { QuestionRoutes } from "./routes/question"
 import { PermissionRoutes } from "./routes/permission"
 import { GlobalRoutes } from "./routes/global"
@@ -47,8 +47,15 @@ import { lazy } from "@/util/lazy"
 // @ts-ignore This global is needed to prevent ai-sdk from logging warnings to stdout https://github.com/vercel/ai/blob/2dc67e0ef538307f21368db32d5a12345d98831b/packages/ai/src/logger/log-warnings.ts#L85
 globalThis.AI_SDK_LOG_WARNINGS = false
 
+function badInput(err: unknown) {
+  return new HTTPException(400, {
+    message: err instanceof Error ? err.message : "Invalid request",
+  })
+}
+
 export namespace Server {
   const log = Log.create({ service: "server" })
+  const os = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux"
 
   export const Default = lazy(() => createApp({}))
 
@@ -192,19 +199,25 @@ export namespace Server {
       .use(async (c, next) => {
         if (c.req.path === "/log") return next()
         const rawWorkspaceID = c.req.query("workspace") || c.req.header("x-opencode-workspace")
-        const raw = c.req.query("directory") || c.req.header("x-opencode-directory") || process.cwd()
-        const directory = Filesystem.resolve(
-          (() => {
-            try {
-              return decodeURIComponent(raw)
-            } catch {
-              return raw
-            }
-          })(),
-        )
+        const rawDirectory = c.req.query("directory") || c.req.header("x-opencode-directory")
+        const workspaceID = (() => {
+          try {
+            return rawWorkspaceID ? WorkspaceID.parse(rawWorkspaceID) : undefined
+          } catch (err) {
+            throw badInput(err)
+          }
+        })()
+        const directory = (() => {
+          try {
+            if (!rawDirectory) return Path.pretty(process.cwd())
+            return Path.ingress(rawDirectory, { label: "directory parameter" })
+          } catch (err) {
+            throw badInput(err)
+          }
+        })()
 
         return WorkspaceContext.provide({
-          workspaceID: rawWorkspaceID ? WorkspaceID.make(rawWorkspaceID) : undefined,
+          workspaceID,
           async fn() {
             return Instance.provide({
               directory,
@@ -287,6 +300,7 @@ export namespace Server {
                   schema: resolver(
                     z
                       .object({
+                        os: z.enum(["macos", "windows", "linux"]),
                         home: z.string(),
                         state: z.string(),
                         config: z.string(),
@@ -304,6 +318,7 @@ export namespace Server {
         }),
         async (c) => {
           return c.json({
+            os,
             home: Global.Path.home,
             state: Global.Path.state,
             config: Global.Path.config,

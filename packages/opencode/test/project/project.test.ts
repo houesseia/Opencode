@@ -77,7 +77,7 @@ describe("Project.fromDirectory", () => {
     expect(project).toBeDefined()
     expect(project.id).toBe(ProjectID.global)
     expect(project.vcs).toBe("git")
-    expect(project.worktree).toBe(tmp.path)
+    expect(String(project.worktree)).toBe(tmp.path)
 
     const opencodeFile = path.join(tmp.path, ".git", "opencode")
     const fileExists = await Filesystem.exists(opencodeFile)
@@ -93,11 +93,22 @@ describe("Project.fromDirectory", () => {
     expect(project).toBeDefined()
     expect(project.id).not.toBe(ProjectID.global)
     expect(project.vcs).toBe("git")
-    expect(project.worktree).toBe(tmp.path)
+    expect(String(project.worktree)).toBe(tmp.path)
 
     const opencodeFile = path.join(tmp.path, ".git", "opencode")
     const fileExists = await Filesystem.exists(opencodeFile)
     expect(fileExists).toBe(true)
+  })
+
+  test("truecases authoritative git paths before persisting", async () => {
+    if (process.platform !== "win32") return
+    const p = await loadProject()
+    await using tmp = await tmpdir({ git: true })
+
+    const { project, sandbox } = await p.fromDirectory(tmp.path.toUpperCase())
+
+    expect(String(project.worktree)).toBe(tmp.path)
+    expect(String(sandbox)).toBe(tmp.path)
   })
 
   test("keeps git vcs when rev-list exits non-zero with empty output", async () => {
@@ -109,7 +120,7 @@ describe("Project.fromDirectory", () => {
       const { project } = await p.fromDirectory(tmp.path)
       expect(project.vcs).toBe("git")
       expect(project.id).toBe(ProjectID.global)
-      expect(project.worktree).toBe(tmp.path)
+      expect(String(project.worktree)).toBe(tmp.path)
     })
   })
 
@@ -120,8 +131,8 @@ describe("Project.fromDirectory", () => {
     await withMode("top-fail", async () => {
       const { project, sandbox } = await p.fromDirectory(tmp.path)
       expect(project.vcs).toBe("git")
-      expect(project.worktree).toBe(tmp.path)
-      expect(sandbox).toBe(tmp.path)
+      expect(String(project.worktree)).toBe(tmp.path)
+      expect(String(sandbox)).toBe(tmp.path)
     })
   })
 
@@ -132,8 +143,8 @@ describe("Project.fromDirectory", () => {
     await withMode("common-dir-fail", async () => {
       const { project, sandbox } = await p.fromDirectory(tmp.path)
       expect(project.vcs).toBe("git")
-      expect(project.worktree).toBe(tmp.path)
-      expect(sandbox).toBe(tmp.path)
+      expect(String(project.worktree)).toBe(tmp.path)
+      expect(String(sandbox)).toBe(tmp.path)
     })
   })
 })
@@ -145,9 +156,9 @@ describe("Project.fromDirectory with worktrees", () => {
 
     const { project, sandbox } = await p.fromDirectory(tmp.path)
 
-    expect(project.worktree).toBe(tmp.path)
-    expect(sandbox).toBe(tmp.path)
-    expect(project.sandboxes).not.toContain(tmp.path)
+    expect(String(project.worktree)).toBe(tmp.path)
+    expect(String(sandbox)).toBe(tmp.path)
+    expect(project.sandboxes.map(String)).not.toContain(tmp.path)
   })
 
   test("should set worktree to root when called from a worktree", async () => {
@@ -160,10 +171,10 @@ describe("Project.fromDirectory with worktrees", () => {
 
       const { project, sandbox } = await p.fromDirectory(worktreePath)
 
-      expect(project.worktree).toBe(tmp.path)
-      expect(sandbox).toBe(worktreePath)
-      expect(project.sandboxes).toContain(worktreePath)
-      expect(project.sandboxes).not.toContain(tmp.path)
+      expect(String(project.worktree)).toBe(tmp.path)
+      expect(String(sandbox)).toBe(worktreePath)
+      expect(project.sandboxes.map(String)).toContain(worktreePath)
+      expect(project.sandboxes.map(String)).not.toContain(tmp.path)
     } finally {
       await $`git worktree remove ${worktreePath}`
         .cwd(tmp.path)
@@ -231,10 +242,10 @@ describe("Project.fromDirectory with worktrees", () => {
       await p.fromDirectory(worktree1)
       const { project } = await p.fromDirectory(worktree2)
 
-      expect(project.worktree).toBe(tmp.path)
-      expect(project.sandboxes).toContain(worktree1)
-      expect(project.sandboxes).toContain(worktree2)
-      expect(project.sandboxes).not.toContain(tmp.path)
+      expect(String(project.worktree)).toBe(tmp.path)
+      expect(project.sandboxes.map(String)).toContain(worktree1)
+      expect(project.sandboxes.map(String)).toContain(worktree2)
+      expect(project.sandboxes.map(String)).not.toContain(tmp.path)
     } finally {
       await $`git worktree remove ${worktree1}`
         .cwd(tmp.path)
@@ -391,5 +402,31 @@ describe("Project.update", () => {
     expect(updated.icon?.url).toBe("https://example.com/favicon.ico")
     expect(updated.icon?.color).toBe("#00ff00")
     expect(updated.commands?.start).toBe("make start")
+  })
+})
+
+describe("Project sandbox paths", () => {
+  test("dedupes equivalent sandbox paths", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const { project } = await Project.fromDirectory(tmp.path)
+    const dir = path.join(tmp.path, "sandbox")
+    await Filesystem.write(path.join(dir, ".keep"), "ok")
+
+    await Project.addSandbox(project.id, dir)
+    const updated = await Project.addSandbox(project.id, `${dir}${path.sep}child${path.sep}..`)
+
+    expect(updated.sandboxes.filter((item) => item === dir)).toHaveLength(1)
+  })
+
+  test("removes equivalent sandbox paths", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const { project } = await Project.fromDirectory(tmp.path)
+    const dir = path.join(tmp.path, "sandbox")
+    await Filesystem.write(path.join(dir, ".keep"), "ok")
+
+    await Project.addSandbox(project.id, dir)
+    const updated = await Project.removeSandbox(project.id, `${dir}${path.sep}child${path.sep}..`)
+
+    expect(updated.sandboxes.map(String)).not.toContain(dir)
   })
 })

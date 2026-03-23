@@ -11,6 +11,8 @@ import { Global } from "../../src/global"
 import { ProjectID } from "../../src/project/schema"
 import { Filesystem } from "../../src/util/filesystem"
 import { BunProc } from "../../src/bun"
+import { Path } from "../../src/path/path"
+import { win as alias } from "../lib/windows-path"
 
 // Get managed config directory from environment (set in preload.ts)
 const managedConfigDir = process.env.OPENCODE_TEST_MANAGED_CONFIG_DIR!
@@ -45,7 +47,7 @@ async function check(map: (dir: string) => string) {
       fn: async () => {
         const cfg = await Config.get()
         expect(cfg.snapshot).toBe(true)
-        expect(Instance.directory).toBe(Filesystem.resolve(tmp.path))
+        expect(Instance.directory).toBe(Path.truecaseSync(tmp.path))
         expect(Instance.project.id).not.toBe(ProjectID.global)
       },
     })
@@ -325,6 +327,48 @@ test("handles file inclusion with replacement tokens", async () => {
     fn: async () => {
       const config = await Config.get()
       expect(config.username).toBe("const out = await Bun.$`echo hi`")
+    },
+  })
+})
+
+test("handles file inclusion via file URI reference", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      const file = path.join(dir, "included.txt")
+      await Filesystem.write(file, "uri-user")
+      await writeConfig(dir, {
+        $schema: "https://opencode.ai/config.json",
+        username: `{file:${Path.uri(file)}}`,
+      })
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const config = await Config.get()
+      expect(config.username).toBe("uri-user")
+    },
+  })
+})
+
+test("handles file inclusion via Windows alias reference", async () => {
+  if (process.platform !== "win32") return
+
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      const file = path.join(dir, "included.txt")
+      await Filesystem.write(file, "alias-user")
+      await writeConfig(dir, {
+        $schema: "https://opencode.ai/config.json",
+        username: `{file:${alias(file).find((item) => item.name === "git")!.path}}`,
+      })
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const config = await Config.get()
+      expect(config.username).toBe("alias-user")
     },
   })
 })
@@ -2065,6 +2109,34 @@ describe("OPENCODE_CONFIG_CONTENT token substitution", () => {
         fn: async () => {
           const config = await Config.get()
           expect(config.username).toBe("secret_key_from_file")
+        },
+      })
+    } finally {
+      if (originalEnv !== undefined) {
+        process.env["OPENCODE_CONFIG_CONTENT"] = originalEnv
+      } else {
+        delete process.env["OPENCODE_CONFIG_CONTENT"]
+      }
+    }
+  })
+
+  test("substitutes {file:~/...} tokens in OPENCODE_CONFIG_CONTENT", async () => {
+    const originalEnv = process.env["OPENCODE_CONFIG_CONTENT"]
+    const home = process.env.OPENCODE_TEST_HOME!
+
+    try {
+      await Filesystem.write(path.join(home, "api_key.txt"), "secret_key_from_home")
+      process.env["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        username: "{file:~/api_key.txt}",
+      })
+
+      await using tmp = await tmpdir()
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const config = await Config.get()
+          expect(config.username).toBe("secret_key_from_home")
         },
       })
     } finally {

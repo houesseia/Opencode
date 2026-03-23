@@ -1,15 +1,16 @@
-import { Cause, Effect, Layer, Scope, ServiceMap } from "effect"
+import { Cause, Effect, Layer, ServiceMap } from "effect"
 // @ts-ignore
 import { createWrapper } from "@parcel/watcher/wrapper"
 import type ParcelWatcher from "@parcel/watcher"
-import { readdir } from "fs/promises"
 import path from "path"
+import { readdir } from "fs/promises"
 import z from "zod"
 import { Bus } from "@/bus"
 import { BusEvent } from "@/bus/bus-event"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { Flag } from "@/flag/flag"
+import { Path } from "@/path/path"
 import { Instance } from "@/project/instance"
 import { git } from "@/util/git"
 import { lazy } from "@/util/lazy"
@@ -53,10 +54,7 @@ export namespace FileWatcher {
   }
 
   function protecteds(dir: string) {
-    return Protected.paths().filter((item) => {
-      const rel = path.relative(dir, item)
-      return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)
-    })
+    return Protected.paths().filter((item) => Path.contains(dir, item) && !Path.eq(dir, item))
   }
 
   export const hasNativeBinding = () => !!watcher()
@@ -111,19 +109,19 @@ export namespace FileWatcher {
                 Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
                 Effect.catchCause((cause) => {
                   log.error("failed to subscribe", { dir, cause: Cause.pretty(cause) })
-                  pending.then((s) => s.unsubscribe()).catch(() => {})
+                  pending.then((sub) => sub.unsubscribe()).catch(() => {})
                   return Effect.void
                 }),
               )
             }
 
             const cfg = yield* Effect.promise(() => Config.get())
-            const cfgIgnores = cfg.watcher?.ignore ?? []
+            const ignores = cfg.watcher?.ignore ?? []
 
             if (yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) {
               yield* subscribe(Instance.directory, [
                 ...FileIgnore.PATTERNS,
-                ...cfgIgnores,
+                ...ignores,
                 ...protecteds(Instance.directory),
               ])
             }
@@ -136,7 +134,7 @@ export namespace FileWatcher {
               )
               const vcsDir =
                 result.exitCode === 0 ? path.resolve(Instance.project.worktree, result.text().trim()) : undefined
-              if (vcsDir && !cfgIgnores.includes(".git") && !cfgIgnores.includes(vcsDir)) {
+              if (vcsDir && !ignores.includes(".git") && !ignores.includes(vcsDir)) {
                 const ignore = (yield* Effect.promise(() => readdir(vcsDir).catch(() => []))).filter(
                   (entry) => entry !== "HEAD",
                 )

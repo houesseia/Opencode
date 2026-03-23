@@ -2,6 +2,8 @@ import { DateTime, Effect, Layer, Semaphore, ServiceMap } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { Flag } from "@/flag/flag"
+import { Path } from "@/path/path"
+import type { PathKey, PrettyPath } from "@/path/schema"
 import type { SessionID } from "@/session/schema"
 import { Filesystem } from "../util/filesystem"
 import { Log } from "../util/log"
@@ -10,16 +12,20 @@ export namespace FileTime {
   const log = Log.create({ service: "file.time" })
 
   export type Stamp = {
+    readonly file: PrettyPath
     readonly read: Date
     readonly mtime: number | undefined
     readonly ctime: number | undefined
     readonly size: number | undefined
   }
 
-  const stamp = Effect.fnUntraced(function* (file: string) {
+  const key = (file: PrettyPath) => Path.key(file)
+
+  const stamp = Effect.fnUntraced(function* (file: PrettyPath) {
     const stat = Filesystem.stat(file)
     const size = typeof stat?.size === "bigint" ? Number(stat.size) : stat?.size
     return {
+      file,
       read: yield* DateTime.nowAsDate,
       mtime: stat?.mtime?.getTime(),
       ctime: stat?.ctime?.getTime(),
@@ -27,25 +33,25 @@ export namespace FileTime {
     }
   })
 
-  const session = (reads: Map<SessionID, Map<string, Stamp>>, sessionID: SessionID) => {
+  const session = (reads: Map<SessionID, Map<PathKey, Stamp>>, sessionID: SessionID) => {
     const value = reads.get(sessionID)
     if (value) return value
 
-    const next = new Map<string, Stamp>()
+    const next = new Map<PathKey, Stamp>()
     reads.set(sessionID, next)
     return next
   }
 
   interface State {
-    reads: Map<SessionID, Map<string, Stamp>>
-    locks: Map<string, Semaphore.Semaphore>
+    reads: Map<SessionID, Map<PathKey, Stamp>>
+    locks: Map<PathKey, Semaphore.Semaphore>
   }
 
   export interface Interface {
-    readonly read: (sessionID: SessionID, file: string) => Effect.Effect<void>
-    readonly get: (sessionID: SessionID, file: string) => Effect.Effect<Date | undefined>
-    readonly assert: (sessionID: SessionID, filepath: string) => Effect.Effect<void>
-    readonly withLock: <T>(filepath: string, fn: () => Promise<T>) => Effect.Effect<T>
+    readonly read: (sessionID: SessionID, file: PrettyPath) => Effect.Effect<void>
+    readonly get: (sessionID: SessionID, file: PrettyPath) => Effect.Effect<Date | undefined>
+    readonly assert: (sessionID: SessionID, file: PrettyPath) => Effect.Effect<void>
+    readonly withLock: <T>(file: PrettyPath, fn: () => Promise<T>) => Effect.Effect<T>
   }
 
   export class Service extends ServiceMap.Service<Service, Interface>()("@opencode/FileTime") {}
@@ -53,55 +59,56 @@ export namespace FileTime {
   export const layer = Layer.effect(
     Service,
     Effect.gen(function* () {
-      const disableCheck = yield* Flag.OPENCODE_DISABLE_FILETIME_CHECK
+      const disable = yield* Flag.OPENCODE_DISABLE_FILETIME_CHECK
       const state = yield* InstanceState.make<State>(
         Effect.fn("FileTime.state")(() =>
           Effect.succeed({
-            reads: new Map<SessionID, Map<string, Stamp>>(),
-            locks: new Map<string, Semaphore.Semaphore>(),
+            reads: new Map<SessionID, Map<PathKey, Stamp>>(),
+            locks: new Map<PathKey, Semaphore.Semaphore>(),
           }),
         ),
       )
 
-      const getLock = Effect.fn("FileTime.lock")(function* (filepath: string) {
+      const lock = Effect.fn("FileTime.lock")(function* (file: PrettyPath) {
         const locks = (yield* InstanceState.get(state)).locks
-        const lock = locks.get(filepath)
-        if (lock) return lock
+        const id = key(file)
+        const existing = locks.get(id)
+        if (existing) return existing
 
         const next = Semaphore.makeUnsafe(1)
-        locks.set(filepath, next)
+        locks.set(id, next)
         return next
       })
 
-      const read = Effect.fn("FileTime.read")(function* (sessionID: SessionID, file: string) {
+      const read = Effect.fn("FileTime.read")(function* (sessionID: SessionID, file: PrettyPath) {
         const reads = (yield* InstanceState.get(state)).reads
         log.info("read", { sessionID, file })
-        session(reads, sessionID).set(file, yield* stamp(file))
+        session(reads, sessionID).set(key(file), yield* stamp(file))
       })
 
-      const get = Effect.fn("FileTime.get")(function* (sessionID: SessionID, file: string) {
+      const get = Effect.fn("FileTime.get")(function* (sessionID: SessionID, file: PrettyPath) {
         const reads = (yield* InstanceState.get(state)).reads
-        return reads.get(sessionID)?.get(file)?.read
+        return reads.get(sessionID)?.get(key(file))?.read
       })
 
-      const assert = Effect.fn("FileTime.assert")(function* (sessionID: SessionID, filepath: string) {
-        if (disableCheck) return
+      const assert = Effect.fn("FileTime.assert")(function* (sessionID: SessionID, file: PrettyPath) {
+        if (disable) return
 
         const reads = (yield* InstanceState.get(state)).reads
-        const time = reads.get(sessionID)?.get(filepath)
-        if (!time) throw new Error(`You must read file ${filepath} before overwriting it. Use the Read tool first`)
+        const time = reads.get(sessionID)?.get(key(file))
+        if (!time) throw new Error(`You must read file ${file} before overwriting it. Use the Read tool first`)
 
-        const next = yield* stamp(filepath)
+        const next = yield* stamp(file)
         const changed = next.mtime !== time.mtime || next.ctime !== time.ctime || next.size !== time.size
         if (!changed) return
 
         throw new Error(
-          `File ${filepath} has been modified since it was last read.\nLast modification: ${new Date(next.mtime ?? next.read.getTime()).toISOString()}\nLast read: ${time.read.toISOString()}\n\nPlease read the file again before modifying it.`,
+          `File ${file} has been modified since it was last read.\nLast modification: ${new Date(next.mtime ?? next.read.getTime()).toISOString()}\nLast read: ${time.read.toISOString()}\n\nPlease read the file again before modifying it.`,
         )
       })
 
-      const withLock = Effect.fn("FileTime.withLock")(function* <T>(filepath: string, fn: () => Promise<T>) {
-        return yield* Effect.promise(fn).pipe((yield* getLock(filepath)).withPermits(1))
+      const withLock = Effect.fn("FileTime.withLock")(function* <T>(file: PrettyPath, fn: () => Promise<T>) {
+        return yield* Effect.promise(fn).pipe((yield* lock(file)).withPermits(1))
       })
 
       return Service.of({ read, get, assert, withLock })
@@ -110,19 +117,19 @@ export namespace FileTime {
 
   const runPromise = makeRunPromise(Service, layer)
 
-  export function read(sessionID: SessionID, file: string) {
+  export function read(sessionID: SessionID, file: PrettyPath) {
     return runPromise((s) => s.read(sessionID, file))
   }
 
-  export function get(sessionID: SessionID, file: string) {
+  export function get(sessionID: SessionID, file: PrettyPath) {
     return runPromise((s) => s.get(sessionID, file))
   }
 
-  export async function assert(sessionID: SessionID, filepath: string) {
-    return runPromise((s) => s.assert(sessionID, filepath))
+  export async function assert(sessionID: SessionID, file: PrettyPath) {
+    return runPromise((s) => s.assert(sessionID, file))
   }
 
-  export async function withLock<T>(filepath: string, fn: () => Promise<T>): Promise<T> {
-    return runPromise((s) => s.withLock(filepath, fn))
+  export async function withLock<T>(file: PrettyPath, fn: () => Promise<T>): Promise<T> {
+    return runPromise((s) => s.withLock(file, fn))
   }
 }

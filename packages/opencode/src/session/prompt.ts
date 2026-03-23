@@ -1,5 +1,4 @@
 import path from "path"
-import os from "os"
 import fs from "fs/promises"
 import z from "zod"
 import { Filesystem } from "../util/filesystem"
@@ -33,11 +32,11 @@ import { Flag } from "../flag/flag"
 import { ulid } from "ulid"
 import { spawn } from "child_process"
 import { Command } from "../command"
-import { pathToFileURL, fileURLToPath } from "url"
 import { ConfigMarkdown } from "../config/markdown"
 import { SessionSummary } from "./summary"
 import { NamedError } from "@opencode-ai/util/error"
 import { fn } from "@/util/fn"
+import { Path } from "@/path/path"
 import { SessionProcessor } from "./processor"
 import { TaskTool } from "@/tool/task"
 import { Tool } from "@/tool/tool"
@@ -163,7 +162,7 @@ export namespace SessionPrompt {
     const session = await Session.get(input.sessionID)
     await SessionRevert.cleanup(session)
 
-    const message = await createUserMessage(input)
+    const message = await createUserMessage(input, session)
     await Session.touch(input.sessionID)
 
     // this is backwards compatibility for allowing `tools` to be specified when
@@ -202,9 +201,8 @@ export namespace SessionPrompt {
         const name = match[1]
         if (seen.has(name)) return
         seen.add(name)
-        const filepath = name.startsWith("~/")
-          ? path.join(os.homedir(), name.slice(2))
-          : path.resolve(Instance.worktree, name)
+        const file = Path.expand(name)
+        const filepath = Path.pretty(file, { cwd: Instance.worktree })
 
         const stats = await fs.stat(filepath).catch(() => undefined)
         if (!stats) {
@@ -221,7 +219,7 @@ export namespace SessionPrompt {
         if (stats.isDirectory()) {
           parts.push({
             type: "file",
-            url: pathToFileURL(filepath).href,
+            url: String(Path.uri(filepath)),
             filename: name,
             mime: "application/x-directory",
           })
@@ -230,7 +228,7 @@ export namespace SessionPrompt {
 
         parts.push({
           type: "file",
-          url: pathToFileURL(filepath).href,
+          url: String(Path.uri(filepath)),
           filename: name,
           mime: "text/plain",
         })
@@ -963,8 +961,9 @@ export namespace SessionPrompt {
     })
   }
 
-  async function createUserMessage(input: PromptInput) {
+  async function createUserMessage(input: PromptInput, session: Session.Info) {
     const agent = await Agent.get(input.agent ?? (await Agent.defaultAgent()))
+    const ruleset = Permission.merge(agent.permission, session.permission ?? [])
 
     const model = input.model ?? agent.model ?? (await lastModel(input.sessionID))
     const full =
@@ -992,7 +991,7 @@ export namespace SessionPrompt {
     type Draft<T> = T extends MessageV2.Part ? Omit<T, "id"> & { id?: string } : never
     const assign = (part: Draft<MessageV2.Part>): MessageV2.Part => ({
       ...part,
-      id: part.id ? PartID.make(part.id) : PartID.ascending(),
+      id: part.id ? PartID.parse(part.id) : PartID.ascending(),
     })
 
     const parts = await Promise.all(
@@ -1094,9 +1093,7 @@ export namespace SessionPrompt {
               break
             case "file:":
               log.info("file", { mime: part.mime })
-              // have to normalize, symbol search returns absolute paths
-              // Decode the pathname since URL constructor doesn't automatically decode it
-              const filepath = fileURLToPath(part.url)
+              const filepath = Path.fromURI(part.url)
               const s = Filesystem.stat(filepath)
 
               if (s?.isDirectory()) {
@@ -1152,16 +1149,20 @@ export namespace SessionPrompt {
 
                 await ReadTool.init()
                   .then(async (t) => {
-                    const model = await Provider.getModel(info.model.providerID, info.model.modelID)
                     const readCtx: Tool.Context = {
                       sessionID: input.sessionID,
                       abort: new AbortController().signal,
-                      agent: input.agent!,
+                      agent: agent.name,
                       messageID: info.id,
-                      extra: { bypassCwdCheck: true, model },
                       messages: [],
                       metadata: async () => {},
-                      ask: async () => {},
+                      ask: async (req) => {
+                        await Permission.ask({
+                          ...req,
+                          sessionID: input.sessionID,
+                          ruleset,
+                        })
+                      },
                     }
                     const result = await t.execute(args, readCtx)
                     pieces.push({
@@ -1215,12 +1216,17 @@ export namespace SessionPrompt {
                 const listCtx: Tool.Context = {
                   sessionID: input.sessionID,
                   abort: new AbortController().signal,
-                  agent: input.agent!,
+                  agent: agent.name,
                   messageID: info.id,
-                  extra: { bypassCwdCheck: true },
                   messages: [],
                   metadata: async () => {},
-                  ask: async () => {},
+                  ask: async (req) => {
+                    await Permission.ask({
+                      ...req,
+                      sessionID: input.sessionID,
+                      ruleset,
+                    })
+                  },
                 }
                 const result = await ReadTool.init().then((t) => t.execute(args, listCtx))
                 return [

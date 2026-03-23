@@ -1,21 +1,42 @@
 import { createStore, produce } from "solid-js/store"
 import { batch, createEffect, createMemo, onCleanup, onMount, type Accessor } from "solid-js"
 import { createSimpleContext } from "@opencode-ai/ui/context"
+import { pathEqual } from "@opencode-ai/util/path"
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useServer } from "./server"
 import { usePlatform } from "./platform"
 import { Project } from "@opencode-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
-import { decode64 } from "@/utils/base64"
+import { migrateLayoutPaths } from "@/utils/persist-path"
+import { normalizeSessionKey, sessionDirKey, sessionParts, sessionPathHelpers } from "@/utils/session-key"
 import { same } from "@/utils/same"
 import { createScrollPersistence, type SessionScroll } from "./layout-scroll"
-import { createPathHelpers } from "./file/path"
+import { reviewPathKey, workspacePathKey, type ReviewPath, type WorkspaceKey, type WorkspacePath } from "./file/path"
 
 const AVATAR_COLOR_KEYS = ["pink", "mint", "orange", "purple", "cyan", "lime"] as const
 const DEFAULT_PANEL_WIDTH = 344
 const DEFAULT_SESSION_WIDTH = 600
 const DEFAULT_TERMINAL_HEIGHT = 280
+const reviewPaths = (paths: readonly ReviewPath[]) => {
+  const seen = new Set<string>()
+  const out: ReviewPath[] = []
+
+  for (const path of paths) {
+    const id = reviewPathKey(path)
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push(path)
+  }
+
+  return out
+}
+const sameReviewPaths = (a: readonly ReviewPath[] | undefined, b: readonly ReviewPath[] | undefined) => {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  if (a.length !== b.length) return false
+  return a.every((path, idx) => pathEqual(path, b[idx]))
+}
 export type AvatarColorKey = (typeof AVATAR_COLOR_KEYS)[number]
 
 export function getAvatarColors(key?: string) {
@@ -38,7 +59,7 @@ type SessionTabs = {
 
 type SessionView = {
   scroll: Record<string, SessionScroll>
-  reviewOpen?: string[]
+  reviewOpen?: ReviewPath[]
   pendingMessage?: string
   pendingMessageAt?: number
 }
@@ -49,22 +70,22 @@ type TabHandoff = {
   at: number
 }
 
-export type LocalProject = Partial<Project> & { worktree: string; expanded: boolean }
+export type LocalProject = Partial<Project> & { worktree: WorkspacePath; expanded: boolean }
 
 export type ReviewDiffStyle = "unified" | "split"
 
 export function ensureSessionKey(key: string, touch: (key: string) => void, seed: (key: string) => void) {
-  touch(key)
-  seed(key)
-  return key
+  const next = normalizeSessionKey(key)
+  touch(next)
+  seed(next)
+  return next
 }
 
-export function createSessionKeyReader(sessionKey: string | Accessor<string>, ensure: (key: string) => void) {
+export function createSessionKeyReader(sessionKey: string | Accessor<string>, ensure: (key: string) => string) {
   const key = typeof sessionKey === "function" ? sessionKey : () => sessionKey
   return () => {
     const value = key()
-    ensure(value)
-    return value
+    return ensure(value)
   }
 }
 
@@ -98,21 +119,12 @@ function nextSessionTabsForOpen(current: SessionTabs | undefined, tab: string): 
   return { all, active: tab }
 }
 
-const sessionPath = (key: string) => {
-  const dir = key.split("/")[0]
-  if (!dir) return
-  const root = decode64(dir)
-  if (!root) return
-  return createPathHelpers(() => root)
-}
-
-const normalizeSessionTab = (path: ReturnType<typeof createPathHelpers> | undefined, tab: string) => {
-  if (!tab.startsWith("file://")) return tab
+const normalizeSessionTab = (path: ReturnType<typeof sessionPathHelpers>, tab: string) => {
   if (!path) return tab
-  return path.tab(tab)
+  return path.normalizeTab(tab)
 }
 
-const normalizeSessionTabList = (path: ReturnType<typeof createPathHelpers> | undefined, all: string[]) => {
+const normalizeSessionTabList = (path: ReturnType<typeof sessionPathHelpers>, all: string[]) => {
   const seen = new Set<string>()
   return all.flatMap((tab) => {
     const value = normalizeSessionTab(path, tab)
@@ -122,8 +134,8 @@ const normalizeSessionTabList = (path: ReturnType<typeof createPathHelpers> | un
   })
 }
 
-const normalizeStoredSessionTabs = (key: string, tabs: SessionTabs) => {
-  const path = sessionPath(key)
+export const normalizeStoredSessionTabs = (key: string, tabs: SessionTabs) => {
+  const path = sessionPathHelpers(key)
   return {
     all: normalizeSessionTabList(path, tabs.all),
     active: tabs.active ? normalizeSessionTab(path, tabs.active) : tabs.active,
@@ -141,19 +153,9 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     const isRecord = (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value)
 
-    const migrate = (value: unknown) => {
+    const migrate = (input: unknown) => {
+      const value = migrateLayoutPaths(input)
       if (!isRecord(value)) return value
-
-      const sidebar = value.sidebar
-      const migratedSidebar = (() => {
-        if (!isRecord(sidebar)) return sidebar
-        if (typeof sidebar.workspaces !== "boolean") return sidebar
-        return {
-          ...sidebar,
-          workspaces: {},
-          workspacesDefault: sidebar.workspaces,
-        }
-      })()
 
       const review = value.review
       const fileTree = value.fileTree
@@ -206,18 +208,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         return next
       })()
 
-      if (
-        migratedSidebar === sidebar &&
-        migratedReview === review &&
-        migratedFileTree === fileTree &&
-        migratedSessionTabs === sessionTabs
-      ) {
+      if (migratedReview === review && migratedFileTree === fileTree && migratedSessionTabs === sessionTabs) {
         return value
       }
 
       return {
         ...value,
-        sidebar: migratedSidebar,
         review: migratedReview,
         fileTree: migratedFileTree,
         sessionTabs: migratedSessionTabs,
@@ -231,7 +227,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         sidebar: {
           opened: false,
           width: DEFAULT_PANEL_WIDTH,
-          workspaces: {} as Record<string, boolean>,
+          workspaces: {} as Record<WorkspaceKey, boolean>,
           workspacesDefault: false,
         },
         terminal: {
@@ -277,17 +273,18 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     const dropSessionState = (keys: string[]) => {
       for (const key of keys) {
-        const parts = key.split("/")
-        const dir = parts[0]
-        const session = parts[1]
+        const parts = sessionParts(key)
+        const dir = parts.directory
+        const session = parts.id
         if (!dir) continue
 
         for (const entry of SESSION_STATE_KEYS) {
           const target = session ? Persist.session(dir, session, entry.key) : Persist.workspace(dir, entry.key)
           void removePersisted(target, platform)
 
-          const legacyKey = `${dir}/${entry.legacy}${session ? "/" + session : ""}.${entry.version}`
-          void removePersisted({ key: legacyKey }, platform)
+          for (const legacy of Persist.legacyScoped(dir, session, entry.legacy, entry.version)) {
+            void removePersisted({ key: legacy }, platform)
+          }
         }
       }
     }
@@ -384,12 +381,12 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       return available[Math.floor(Math.random() * available.length)]
     }
 
-    function enrich(project: { worktree: string; expanded: boolean }) {
+    function enrich(project: { worktree: WorkspacePath; expanded: boolean }) {
       const [childStore] = globalSync.child(project.worktree, { bootstrap: false })
       const projectID = childStore.project
       const metadata = projectID
         ? globalSync.data.project.find((x) => x.id === projectID)
-        : globalSync.data.project.find((x) => x.worktree === project.worktree)
+        : globalSync.data.project.find((x) => pathEqual(x.worktree, project.worktree))
 
       const local = childStore.projectMeta
       const localOverride =
@@ -425,32 +422,34 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     }
 
     const roots = createMemo(() => {
-      const map = new Map<string, string>()
+      const map = new Map<WorkspaceKey, WorkspacePath>()
       for (const project of globalSync.data.project) {
         const sandboxes = project.sandboxes ?? []
         for (const sandbox of sandboxes) {
-          map.set(sandbox, project.worktree)
+          map.set(workspacePathKey(sandbox), project.worktree)
         }
       }
       return map
     })
 
-    const rootFor = (directory: string) => {
+    const rootFor = (directory: WorkspacePath) => {
       const map = roots()
       if (map.size === 0) return directory
 
-      const visited = new Set<string>()
+      const visited = new Set<WorkspaceKey>()
       const chain = [directory]
 
       while (chain.length) {
         const current = chain[chain.length - 1]
         if (!current) return directory
 
-        const next = map.get(current)
+        const key = workspacePathKey(current)
+        const next = map.get(key)
         if (!next) return current
 
-        if (visited.has(next)) return directory
-        visited.add(next)
+        const id = workspacePathKey(next)
+        if (visited.has(id)) return directory
+        visited.add(id)
         chain.push(next)
       }
 
@@ -459,18 +458,19 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
 
     createEffect(() => {
       const projects = server.projects.list()
-      const seen = new Set(projects.map((project) => project.worktree))
+      const seen = new Set(projects.map((project) => workspacePathKey(project.worktree)))
 
       batch(() => {
         for (const project of projects) {
           const root = rootFor(project.worktree)
-          if (root === project.worktree) continue
+          if (pathEqual(root, project.worktree)) continue
 
           server.projects.close(project.worktree)
 
-          if (!seen.has(root)) {
+          const key = workspacePathKey(root)
+          if (!seen.has(key)) {
             server.projects.open(root)
-            seen.add(root)
+            seen.add(key)
           }
 
           if (project.expanded) server.projects.expand(root)
@@ -556,7 +556,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       handoff: {
         tabs: createMemo(() => store.handoff?.tabs),
         setTabs(dir: string, id: string) {
-          setStore("handoff", "tabs", { dir, id, at: Date.now() })
+          setStore("handoff", "tabs", { dir: sessionDirKey(dir), id, at: Date.now() })
         },
         clearTabs() {
           if (!store.handoff?.tabs) return
@@ -565,22 +565,22 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       projects: {
         list,
-        open(directory: string) {
+        open(directory: WorkspacePath) {
           const root = rootFor(directory)
-          if (server.projects.list().find((x) => x.worktree === root)) return
+          if (server.projects.list().some((x) => pathEqual(x.worktree, root))) return
           globalSync.project.loadSessions(root)
           server.projects.open(root)
         },
-        close(directory: string) {
+        close(directory: WorkspacePath) {
           server.projects.close(directory)
         },
-        expand(directory: string) {
+        expand(directory: WorkspacePath) {
           server.projects.expand(directory)
         },
-        collapse(directory: string) {
+        collapse(directory: WorkspacePath) {
           server.projects.collapse(directory)
         },
-        move(directory: string, toIndex: number) {
+        move(directory: WorkspacePath, toIndex: number) {
           server.projects.move(directory, toIndex)
         },
       },
@@ -599,15 +599,16 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         resize(width: number) {
           setStore("sidebar", "width", width)
         },
-        workspaces(directory: string) {
-          return () => store.sidebar.workspaces[directory] ?? store.sidebar.workspacesDefault ?? false
+        workspaces(directory: WorkspacePath) {
+          return () => store.sidebar.workspaces[workspacePathKey(directory)] ?? store.sidebar.workspacesDefault ?? false
         },
-        setWorkspaces(directory: string, value: boolean) {
-          setStore("sidebar", "workspaces", directory, value)
+        setWorkspaces(directory: WorkspacePath, value: boolean) {
+          setStore("sidebar", "workspaces", workspacePathKey(directory), value)
         },
-        toggleWorkspaces(directory: string) {
-          const current = store.sidebar.workspaces[directory] ?? store.sidebar.workspacesDefault ?? false
-          setStore("sidebar", "workspaces", directory, !current)
+        toggleWorkspaces(directory: WorkspacePath) {
+          const key = workspacePathKey(directory)
+          const current = store.sidebar.workspaces[key] ?? store.sidebar.workspacesDefault ?? false
+          setStore("sidebar", "workspaces", key, !current)
         },
       },
       terminal: {
@@ -617,67 +618,39 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         },
       },
       review: {
-        diffStyle: createMemo(() => store.review?.diffStyle ?? "split"),
+        diffStyle: createMemo(() => store.review.diffStyle),
         setDiffStyle(diffStyle: ReviewDiffStyle) {
-          if (!store.review) {
-            setStore("review", { diffStyle, panelOpened: true })
-            return
-          }
           setStore("review", "diffStyle", diffStyle)
         },
       },
       fileTree: {
-        opened: createMemo(() => store.fileTree?.opened ?? true),
-        width: createMemo(() => store.fileTree?.width ?? DEFAULT_PANEL_WIDTH),
-        tab: createMemo(() => store.fileTree?.tab ?? "changes"),
+        opened: createMemo(() => store.fileTree.opened),
+        width: createMemo(() => store.fileTree.width),
+        tab: createMemo(() => store.fileTree.tab),
         setTab(tab: "changes" | "all") {
-          if (!store.fileTree) {
-            setStore("fileTree", { opened: true, width: DEFAULT_PANEL_WIDTH, tab })
-            return
-          }
           setStore("fileTree", "tab", tab)
         },
         open() {
-          if (!store.fileTree) {
-            setStore("fileTree", { opened: true, width: DEFAULT_PANEL_WIDTH, tab: "changes" })
-            return
-          }
           setStore("fileTree", "opened", true)
         },
         close() {
-          if (!store.fileTree) {
-            setStore("fileTree", { opened: false, width: DEFAULT_PANEL_WIDTH, tab: "changes" })
-            return
-          }
           setStore("fileTree", "opened", false)
         },
         toggle() {
-          if (!store.fileTree) {
-            setStore("fileTree", { opened: true, width: DEFAULT_PANEL_WIDTH, tab: "changes" })
-            return
-          }
           setStore("fileTree", "opened", (x) => !x)
         },
         resize(width: number) {
-          if (!store.fileTree) {
-            setStore("fileTree", { opened: true, width, tab: "changes" })
-            return
-          }
           setStore("fileTree", "width", width)
         },
       },
       session: {
-        width: createMemo(() => store.session?.width ?? DEFAULT_SESSION_WIDTH),
+        width: createMemo(() => store.session.width),
         resize(width: number) {
-          if (!store.session) {
-            setStore("session", { width })
-            return
-          }
           setStore("session", "width", width)
         },
       },
       mobileSidebar: {
-        opened: createMemo(() => store.mobileSidebar?.opened ?? false),
+        opened: createMemo(() => store.mobileSidebar.opened),
         show() {
           setStore("mobileSidebar", "opened", true)
         },
@@ -690,22 +663,23 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       pendingMessage: {
         set(sessionKey: string, messageID: string) {
+          const key = normalizeSessionKey(sessionKey)
           const at = Date.now()
-          touch(sessionKey)
-          const current = store.sessionView[sessionKey]
+          touch(key)
+          const current = store.sessionView[key]
           if (!current) {
-            setStore("sessionView", sessionKey, {
+            setStore("sessionView", key, {
               scroll: {},
               pendingMessage: messageID,
               pendingMessageAt: at,
             })
-            prune(usage.active ?? sessionKey)
+            prune(usage.active ?? key)
             return
           }
 
           setStore(
             "sessionView",
-            sessionKey,
+            key,
             produce((draft) => {
               draft.pendingMessage = messageID
               draft.pendingMessageAt = at
@@ -713,14 +687,15 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           )
         },
         consume(sessionKey: string) {
-          const current = store.sessionView[sessionKey]
+          const key = normalizeSessionKey(sessionKey)
+          const current = store.sessionView[key]
           const message = current?.pendingMessage
           const at = current?.pendingMessageAt
           if (!message || !at) return
 
           setStore(
             "sessionView",
-            sessionKey,
+            key,
             produce((draft) => {
               delete draft.pendingMessage
               delete draft.pendingMessageAt
@@ -734,30 +709,16 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       view(sessionKey: string | Accessor<string>) {
         const key = createSessionKeyReader(sessionKey, ensureKey)
         const s = createMemo(() => store.sessionView[key()] ?? { scroll: {} })
-        const terminalOpened = createMemo(() => store.terminal?.opened ?? false)
-        const reviewPanelOpened = createMemo(() => store.review?.panelOpened ?? true)
+        const terminalOpened = createMemo(() => store.terminal.opened)
+        const reviewPanelOpened = createMemo(() => store.review.panelOpened)
 
         function setTerminalOpened(next: boolean) {
-          const current = store.terminal
-          if (!current) {
-            setStore("terminal", { height: DEFAULT_TERMINAL_HEIGHT, opened: next })
-            return
-          }
-
-          const value = current.opened ?? false
-          if (value === next) return
+          if (store.terminal.opened === next) return
           setStore("terminal", "opened", next)
         }
 
         function setReviewPanelOpened(next: boolean) {
-          const current = store.review
-          if (!current) {
-            setStore("review", { diffStyle: "split" as ReviewDiffStyle, panelOpened: next })
-            return
-          }
-
-          const value = current.panelOpened ?? true
-          if (value === next) return
+          if (store.review.panelOpened === next) return
           setStore("review", "panelOpened", next)
         }
 
@@ -793,10 +754,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
             },
           },
           review: {
-            open: createMemo(() => s().reviewOpen ?? []),
-            setOpen(open: string[]) {
+            open: createMemo(() => reviewPaths(s().reviewOpen ?? [])),
+            setOpen(open: ReviewPath[]) {
               const session = key()
-              const next = Array.from(new Set(open))
+              const next = reviewPaths(open)
               const current = store.sessionView[session]
               if (!current) {
                 setStore("sessionView", session, {
@@ -806,10 +767,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
                 return
               }
 
-              if (same(current.reviewOpen, next)) return
+              if (sameReviewPaths(current.reviewOpen, next)) return
               setStore("sessionView", session, "reviewOpen", next)
             },
-            openPath(path: string) {
+            openPath(path: ReviewPath) {
               const session = key()
               const current = store.sessionView[session]
               if (!current) {
@@ -825,15 +786,21 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
                 return
               }
 
-              if (current.reviewOpen.includes(path)) return
+              const index = current.reviewOpen.findIndex((item) => pathEqual(item, path))
+              if (index !== -1) {
+                if (current.reviewOpen[index] === path) return
+                setStore("sessionView", session, "reviewOpen", index, path)
+                return
+              }
+
               setStore("sessionView", session, "reviewOpen", current.reviewOpen.length, path)
             },
-            closePath(path: string) {
+            closePath(path: ReviewPath) {
               const session = key()
               const current = store.sessionView[session]?.reviewOpen
               if (!current) return
 
-              const index = current.indexOf(path)
+              const index = current.findIndex((item) => pathEqual(item, path))
               if (index === -1) return
               setStore(
                 "sessionView",
@@ -845,10 +812,10 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
                 }),
               )
             },
-            togglePath(path: string) {
+            togglePath(path: ReviewPath) {
               const session = key()
               const current = store.sessionView[session]?.reviewOpen
-              if (!current || !current.includes(path)) {
+              if (!current || !current.some((item) => pathEqual(item, path))) {
                 this.openPath(path)
                 return
               }
@@ -860,7 +827,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       },
       tabs(sessionKey: string | Accessor<string>) {
         const key = createSessionKeyReader(sessionKey, ensureKey)
-        const path = createMemo(() => sessionPath(key()))
+        const path = createMemo(() => sessionPathHelpers(key()))
         const tabs = createMemo(() => store.sessionTabs[key()] ?? { all: [] })
         const normalize = (tab: string) => normalizeSessionTab(path(), tab)
         const normalizeAll = (all: string[]) => normalizeSessionTabList(path(), all)

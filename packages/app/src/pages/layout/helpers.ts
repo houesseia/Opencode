@@ -1,17 +1,27 @@
-import { getFilename } from "@opencode-ai/util/path"
+import { getFilename, pathEqual, pathKey } from "@opencode-ai/util/path"
 import { type Session } from "@opencode-ai/sdk/v2/client"
+import { workspacePathKey } from "@/context/file/path"
+
+export const workspaceEqual = pathEqual
+export const workspaceKey = pathKey
+
+export const projectContains = (project: { worktree: string; sandboxes?: string[] }, directory: string | undefined) => {
+  if (!directory) return false
+  if (pathEqual(project.worktree, directory)) return true
+  return project.sandboxes?.some((sandbox) => pathEqual(sandbox, directory)) === true
+}
+
+export const findProjectByDirectory = <T extends { worktree: string; sandboxes?: string[] }>(
+  projects: T[],
+  directory: string | undefined,
+) => {
+  if (!directory) return
+  return projects.find((project) => projectContains(project, directory))
+}
 
 type SessionStore = {
   session?: Session[]
   path: { directory: string }
-}
-
-export const workspaceKey = (directory: string) => {
-  const value = directory.replaceAll("\\", "/")
-  const drive = value.match(/^([A-Za-z]:)\/+$/)
-  if (drive) return `${drive[1]}/`
-  if (/^\/+$/i.test(value)) return "/"
-  return value.replace(/\/+$/, "")
 }
 
 function sortSessions(now: number) {
@@ -29,7 +39,7 @@ function sortSessions(now: number) {
 }
 
 const isRootVisibleSession = (session: Session, directory: string) =>
-  workspaceKey(session.directory) === workspaceKey(directory) && !session.parentID && !session.time?.archived
+  workspacePathKey(session.directory) === workspacePathKey(directory) && !session.parentID && !session.time?.archived
 
 const roots = (store: SessionStore) =>
   (store.session ?? []).filter((session) => isRootVisibleSession(session, store.path.directory))
@@ -73,11 +83,11 @@ export const errorMessage = (err: unknown, fallback: string) => {
 }
 
 export const effectiveWorkspaceOrder = (local: string, dirs: string[], persisted?: string[]) => {
-  const root = workspaceKey(local)
+  const root = workspacePathKey(local)
   const live = new Map<string, string>()
 
   for (const dir of dirs) {
-    const key = workspaceKey(dir)
+    const key = workspacePathKey(dir)
     if (key === root) continue
     if (!live.has(key)) live.set(key, dir)
   }
@@ -86,7 +96,7 @@ export const effectiveWorkspaceOrder = (local: string, dirs: string[], persisted
 
   const result = [local]
   for (const dir of persisted) {
-    const key = workspaceKey(dir)
+    const key = workspacePathKey(dir)
     if (key === root) continue
     const match = live.get(key)
     if (!match) continue

@@ -1,9 +1,10 @@
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
+import { Path } from "@/path/path"
+import type { PathKey, PrettyPath } from "@/path/schema"
 import { Log } from "../util/log"
 import { LSPClient } from "./client"
 import path from "path"
-import { pathToFileURL, fileURLToPath } from "url"
 import { LSPServer } from "./server"
 import z from "zod"
 import { Config } from "../config/config"
@@ -14,6 +15,18 @@ import { spawn as lspspawn } from "./launch"
 
 export namespace LSP {
   const log = Log.create({ service: "lsp" })
+
+  function pretty(input: string): PrettyPath {
+    return Path.pretty(input, { cwd: Instance.directory })
+  }
+
+  function uri(input: PrettyPath) {
+    return Path.uri(input)
+  }
+
+  function key(serverID: string, root: PrettyPath) {
+    return `${serverID}:${Path.key(root)}`
+  }
 
   export const Event = {
     Updated: BusEvent.define("lsp.updated", z.object({})),
@@ -175,12 +188,12 @@ export namespace LSP {
     })
   }
 
-  async function getClients(file: string) {
+  async function getClients(file: PrettyPath) {
     const s = await state()
     const extension = path.parse(file).ext || file
     const result: LSPClient.Info[] = []
 
-    async function schedule(server: LSPServer.Info, root: string, key: string) {
+    async function schedule(server: LSPServer.Info, root: PrettyPath, key: string) {
       const handle = await server
         .spawn(root)
         .then((value) => {
@@ -211,7 +224,7 @@ export namespace LSP {
         return undefined
       }
 
-      const existing = s.clients.find((x) => x.root === root && x.serverID === server.id)
+      const existing = s.clients.find((x) => x.rootKey === client.rootKey && x.serverID === server.id)
       if (existing) {
         await Process.stop(handle.process)
         return existing
@@ -226,15 +239,17 @@ export namespace LSP {
 
       const root = await server.root(file)
       if (!root) continue
-      if (s.broken.has(root + server.id)) continue
+      const id = key(server.id, root)
+      if (s.broken.has(id)) continue
 
-      const match = s.clients.find((x) => x.root === root && x.serverID === server.id)
+      const rootKey = Path.key(root)
+      const match = s.clients.find((x) => x.rootKey === rootKey && x.serverID === server.id)
       if (match) {
         result.push(match)
         continue
       }
 
-      const inflight = s.spawning.get(root + server.id)
+      const inflight = s.spawning.get(id)
       if (inflight) {
         const client = await inflight
         if (!client) continue
@@ -242,12 +257,12 @@ export namespace LSP {
         continue
       }
 
-      const task = schedule(server, root, root + server.id)
-      s.spawning.set(root + server.id, task)
+      const task = schedule(server, root, id)
+      s.spawning.set(id, task)
 
       task.finally(() => {
-        if (s.spawning.get(root + server.id) === task) {
-          s.spawning.delete(root + server.id)
+        if (s.spawning.get(id) === task) {
+          s.spawning.delete(id)
         }
       })
 
@@ -262,50 +277,64 @@ export namespace LSP {
   }
 
   export async function hasClients(file: string) {
+    const filePath = pretty(file)
     const s = await state()
-    const extension = path.parse(file).ext || file
+    const extension = path.parse(filePath).ext || filePath
     for (const server of Object.values(s.servers)) {
       if (server.extensions.length && !server.extensions.includes(extension)) continue
-      const root = await server.root(file)
+      const root = await server.root(filePath)
       if (!root) continue
-      if (s.broken.has(root + server.id)) continue
+      if (s.broken.has(key(server.id, root))) continue
       return true
     }
     return false
   }
 
   export async function touchFile(input: string, waitForDiagnostics?: boolean) {
-    log.info("touching file", { file: input })
-    const clients = await getClients(input)
+    const file = pretty(input)
+    log.info("touching file", { file })
+    const clients = await getClients(file)
     await Promise.all(
       clients.map(async (client) => {
-        const wait = waitForDiagnostics ? client.waitForDiagnostics({ path: input }) : Promise.resolve()
-        await client.notify.open({ path: input })
+        const wait = waitForDiagnostics ? client.waitForDiagnostics({ path: file }) : Promise.resolve()
+        await client.notify.open({ path: file })
         return wait
       }),
     ).catch((err) => {
-      log.error("failed to touch file", { err, file: input })
+      log.error("failed to touch file", { err, file })
     })
   }
 
   export async function diagnostics() {
-    const results: Record<string, LSPClient.Diagnostic[]> = {}
+    const results = new Map<PathKey, { path: PrettyPath; diagnostics: LSPClient.Diagnostic[] }>()
     for (const result of await runAll(async (client) => client.diagnostics)) {
       for (const [path, diagnostics] of result.entries()) {
-        const arr = results[path] || []
-        arr.push(...diagnostics)
-        results[path] = arr
+        const key = Path.key(path)
+        const item = results.get(key)
+        if (!item) {
+          results.set(key, { path: Path.pretty(path), diagnostics: [...diagnostics] })
+          continue
+        }
+        item.diagnostics.push(...diagnostics)
       }
     }
-    return results
+    return Object.fromEntries([...results.values()].map((item) => [item.path, item.diagnostics]))
+  }
+
+  export function diagnosticsFor(file: PrettyPath, input: Record<string, LSPClient.Diagnostic[]>) {
+    const value = Path.key(file)
+    for (const [path, diagnostics] of Object.entries(input)) {
+      if (Path.match(path, value)) return { path, diagnostics }
+    }
   }
 
   export async function hover(input: { file: string; line: number; character: number }) {
-    return run(input.file, (client) => {
+    const file = pretty(input.file)
+    return run(file, (client) => {
       return client.connection
         .sendRequest("textDocument/hover", {
           textDocument: {
-            uri: pathToFileURL(input.file).href,
+            uri: uri(file),
           },
           position: {
             line: input.line,
@@ -369,7 +398,7 @@ export namespace LSP {
   }
 
   export async function documentSymbol(uri: string) {
-    const file = fileURLToPath(uri)
+    const file = Path.fromURI(uri)
     return run(file, (client) =>
       client.connection
         .sendRequest("textDocument/documentSymbol", {
@@ -384,10 +413,11 @@ export namespace LSP {
   }
 
   export async function definition(input: { file: string; line: number; character: number }) {
-    return run(input.file, (client) =>
+    const file = pretty(input.file)
+    return run(file, (client) =>
       client.connection
         .sendRequest("textDocument/definition", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
         })
         .catch(() => null),
@@ -395,10 +425,11 @@ export namespace LSP {
   }
 
   export async function references(input: { file: string; line: number; character: number }) {
-    return run(input.file, (client) =>
+    const file = pretty(input.file)
+    return run(file, (client) =>
       client.connection
         .sendRequest("textDocument/references", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
           context: { includeDeclaration: true },
         })
@@ -407,10 +438,11 @@ export namespace LSP {
   }
 
   export async function implementation(input: { file: string; line: number; character: number }) {
-    return run(input.file, (client) =>
+    const file = pretty(input.file)
+    return run(file, (client) =>
       client.connection
         .sendRequest("textDocument/implementation", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
         })
         .catch(() => null),
@@ -418,10 +450,11 @@ export namespace LSP {
   }
 
   export async function prepareCallHierarchy(input: { file: string; line: number; character: number }) {
-    return run(input.file, (client) =>
+    const file = pretty(input.file)
+    return run(file, (client) =>
       client.connection
         .sendRequest("textDocument/prepareCallHierarchy", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
         })
         .catch(() => []),
@@ -429,10 +462,11 @@ export namespace LSP {
   }
 
   export async function incomingCalls(input: { file: string; line: number; character: number }) {
-    return run(input.file, async (client) => {
+    const file = pretty(input.file)
+    return run(file, async (client) => {
       const items = (await client.connection
         .sendRequest("textDocument/prepareCallHierarchy", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
         })
         .catch(() => [])) as any[]
@@ -442,10 +476,11 @@ export namespace LSP {
   }
 
   export async function outgoingCalls(input: { file: string; line: number; character: number }) {
-    return run(input.file, async (client) => {
+    const file = pretty(input.file)
+    return run(file, async (client) => {
       const items = (await client.connection
         .sendRequest("textDocument/prepareCallHierarchy", {
-          textDocument: { uri: pathToFileURL(input.file).href },
+          textDocument: { uri: uri(file) },
           position: { line: input.line, character: input.character },
         })
         .catch(() => [])) as any[]
@@ -460,7 +495,7 @@ export namespace LSP {
     return Promise.all(tasks)
   }
 
-  async function run<T>(file: string, input: (client: LSPClient.Info) => Promise<T>): Promise<T[]> {
+  async function run<T>(file: PrettyPath, input: (client: LSPClient.Info) => Promise<T>): Promise<T[]> {
     const clients = await getClients(file)
     const tasks = clients.map((x) => input(x))
     return Promise.all(tasks)

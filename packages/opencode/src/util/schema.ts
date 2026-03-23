@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import z from "zod"
 
 /**
  * Attach static methods to a schema object. Designed to be used with `.pipe()`:
@@ -15,6 +16,39 @@ export const withStatics =
   <S extends object, M extends Record<string, unknown>>(methods: (schema: S) => M) =>
   (schema: S): S & M =>
     Object.assign(schema, methods(schema))
+
+function issue(ctx: z.core.$RefinementCtx<unknown>, err: unknown) {
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    message: err instanceof Error ? err.message : String(err),
+  })
+}
+
+export function zodFrom<T>(parse: (input: string) => T): z.ZodType<T> {
+  return z.string().transform((input, ctx) => {
+    try {
+      return parse(input)
+    } catch (err) {
+      issue(ctx, err)
+      return z.NEVER
+    }
+  })
+}
+
+export function zodString<T extends string>(parse: (input: string) => T) {
+  const input = z.string().superRefine((value, ctx) => {
+    try {
+      parse(value)
+    } catch (err) {
+      issue(ctx, err)
+    }
+  })
+
+  return {
+    input,
+    zod: input as unknown as z.ZodType<T>,
+  }
+}
 
 declare const NewtypeBrand: unique symbol
 type NewtypeBrand<Tag extends string> = { readonly [NewtypeBrand]: Tag }

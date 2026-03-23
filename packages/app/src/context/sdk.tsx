@@ -1,6 +1,7 @@
 import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
+import { pathEqual } from "@opencode-ai/util/path"
 import { type Accessor, createEffect, createMemo, onCleanup } from "solid-js"
 import { useGlobalSDK } from "./global-sdk"
 
@@ -24,8 +25,9 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     const emitter = createGlobalEmitter<SDKEventMap>()
 
     createEffect(() => {
-      const unsub = globalSDK.event.on(directory(), (event) => {
-        emitter.emit(event.type, event)
+      const unsub = globalSDK.event.listen((event) => {
+        if (!pathEqual(event.name, directory())) return
+        emitter.emit(event.details.type, event.details)
       })
       onCleanup(unsub)
     })

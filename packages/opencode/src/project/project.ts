@@ -1,7 +1,7 @@
 import z from "zod"
 import { Filesystem } from "../util/filesystem"
 import path from "path"
-import { and, Database, eq } from "../storage/db"
+import { Database, eq, and } from "../storage/db"
 import { ProjectTable } from "./project.sql"
 import { SessionTable } from "../session/session.sql"
 import { Log } from "../util/log"
@@ -15,26 +15,47 @@ import { git } from "../util/git"
 import { Glob } from "../util/glob"
 import { which } from "../util/which"
 import { ProjectID } from "./schema"
+import { Path } from "@/path/path"
+import { PrettyPath } from "@/path/schema"
 
 export namespace Project {
   const log = Log.create({ service: "project" })
 
-  function gitpath(cwd: string, name: string) {
-    if (!name) return cwd
+  function stored(input: string) {
+    return Path.truecaseSync(input)
+  }
+
+  function same(a: string, b: string) {
+    return Path.eq(a, b)
+  }
+
+  function uniq(list: readonly string[]) {
+    const seen = new Set<string>()
+    const out: PrettyPath[] = []
+    for (const item of list) {
+      const dir = stored(item)
+      const key = Path.key(dir)
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(dir)
+    }
+    return out
+  }
+
+  async function gitpath(cwd: string, name: string) {
+    if (!name) return stored(cwd)
     // git output includes trailing newlines; keep path whitespace intact.
     name = name.replace(/[\r\n]+$/, "")
-    if (!name) return cwd
+    if (!name) return stored(cwd)
 
-    name = Filesystem.windowsPath(name)
-
-    if (path.isAbsolute(name)) return path.normalize(name)
-    return path.resolve(cwd, name)
+    if (Path.isAbsolute(name)) return await Path.truecase(name)
+    return await Path.truecase(Path.pretty(name, { cwd }))
   }
 
   export const Info = z
     .object({
       id: ProjectID.zod,
-      worktree: z.string(),
+      worktree: PrettyPath.zod,
       vcs: z.literal("git").optional(),
       name: z.string().optional(),
       icon: z
@@ -54,7 +75,7 @@ export namespace Project {
         updated: z.number(),
         initialized: z.number().optional(),
       }),
-      sandboxes: z.array(z.string()),
+      sandboxes: z.array(PrettyPath.zod),
     })
     .meta({
       ref: "Project",
@@ -73,8 +94,8 @@ export namespace Project {
         ? { url: row.icon_url ?? undefined, color: row.icon_color ?? undefined }
         : undefined
     return {
-      id: ProjectID.make(row.id),
-      worktree: row.worktree,
+      id: ProjectID.parse(row.id),
+      worktree: stored(row.worktree),
       vcs: row.vcs ? Info.shape.vcs.parse(row.vcs) : undefined,
       name: row.name ?? undefined,
       icon,
@@ -83,7 +104,7 @@ export namespace Project {
         updated: row.time_updated,
         initialized: row.time_initialized ?? undefined,
       },
-      sandboxes: row.sandboxes,
+      sandboxes: uniq(row.sandboxes),
       commands: row.commands ?? undefined,
     }
   }
@@ -91,19 +112,20 @@ export namespace Project {
   function readCachedId(dir: string) {
     return Filesystem.readText(path.join(dir, "opencode"))
       .then((x) => x.trim())
-      .then(ProjectID.make)
+      .then(ProjectID.parse)
       .catch(() => undefined)
   }
 
   export async function fromDirectory(directory: string) {
+    directory = await Path.truecase(directory)
     log.info("fromDirectory", { directory })
 
-    const data = await iife(async () => {
+    const data: { id: ProjectID; worktree: PrettyPath; sandbox: PrettyPath; vcs: Info["vcs"] } = await iife(async () => {
       const matches = Filesystem.up({ targets: [".git"], start: directory })
       const dotgit = await matches.next().then((x) => x.value)
       await matches.return()
       if (dotgit) {
-        let sandbox = path.dirname(dotgit)
+        let sandbox = await Path.truecase(path.dirname(dotgit))
 
         const gitBinary = which("git")
 
@@ -123,9 +145,9 @@ export namespace Project {
           cwd: sandbox,
         })
           .then(async (result) => {
-            const common = gitpath(sandbox, await result.text())
+            const common = await gitpath(sandbox, await result.text())
             // Avoid going to parent of sandbox when git-common-dir is empty.
-            return common === sandbox ? sandbox : path.dirname(common)
+            return same(common, sandbox) ? sandbox : stored(path.dirname(common))
           })
           .catch(() => undefined)
 
@@ -168,7 +190,7 @@ export namespace Project {
             }
           }
 
-          id = roots[0] ? ProjectID.make(roots[0]) : undefined
+          id = roots[0] ? ProjectID.parse(roots[0]) : undefined
           if (id) {
             // Write to common dir so the cache is shared across worktrees.
             await Filesystem.write(path.join(worktree, ".git", "opencode"), id).catch(() => undefined)
@@ -211,20 +233,20 @@ export namespace Project {
 
       return {
         id: ProjectID.global,
-        worktree: "/",
-        sandbox: "/",
+        worktree: PrettyPath.make("/"),
+        sandbox: PrettyPath.make("/"),
         vcs: Info.shape.vcs.parse(Flag.OPENCODE_FAKE_VCS),
       }
     })
 
     const row = Database.use((db) => db.select().from(ProjectTable).where(eq(ProjectTable.id, data.id)).get())
-    const existing = row
+    const existing: Info = row
       ? fromRow(row)
       : {
           id: data.id,
           worktree: data.worktree,
-          vcs: data.vcs as Info["vcs"],
-          sandboxes: [] as string[],
+          vcs: data.vcs,
+          sandboxes: [],
           time: {
             created: Date.now(),
             updated: Date.now(),
@@ -236,15 +258,17 @@ export namespace Project {
     const result: Info = {
       ...existing,
       worktree: data.worktree,
-      vcs: data.vcs as Info["vcs"],
+      sandboxes: uniq(existing.sandboxes),
+      vcs: data.vcs,
       time: {
         ...existing.time,
         updated: Date.now(),
       },
     }
-    if (data.sandbox !== result.worktree && !result.sandboxes.includes(data.sandbox))
-      result.sandboxes.push(data.sandbox)
-    result.sandboxes = result.sandboxes.filter((x) => existsSync(x))
+    if (!same(data.sandbox, result.worktree) && !result.sandboxes.some((item) => same(item, data.sandbox))) {
+      result.sandboxes.push(stored(data.sandbox))
+    }
+    result.sandboxes = uniq(result.sandboxes).filter((item) => existsSync(item))
     const insert = {
       id: result.id,
       worktree: result.worktree,
@@ -368,7 +392,6 @@ export namespace Project {
       commands: Info.shape.commands.optional(),
     }),
     async (input) => {
-      const id = ProjectID.make(input.projectID)
       const result = Database.use((db) =>
         db
           .update(ProjectTable)
@@ -379,7 +402,7 @@ export namespace Project {
             commands: input.commands,
             time_updated: Date.now(),
           })
-          .where(eq(ProjectTable.id, id))
+          .where(eq(ProjectTable.id, input.projectID))
           .returning()
           .get(),
       )
@@ -399,10 +422,10 @@ export namespace Project {
     const row = Database.use((db) => db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get())
     if (!row) return []
     const data = fromRow(row)
-    const valid: string[] = []
+    const valid: PrettyPath[] = []
     for (const dir of data.sandboxes) {
       const s = Filesystem.stat(dir)
-      if (s?.isDirectory()) valid.push(dir)
+      if (s?.isDirectory() && !valid.some((item) => same(item, dir))) valid.push(dir)
     }
     return valid
   }
@@ -410,8 +433,9 @@ export namespace Project {
   export async function addSandbox(id: ProjectID, directory: string) {
     const row = Database.use((db) => db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get())
     if (!row) throw new Error(`Project not found: ${id}`)
-    const sandboxes = [...row.sandboxes]
-    if (!sandboxes.includes(directory)) sandboxes.push(directory)
+    const dir = stored(directory)
+    const sandboxes = uniq(row.sandboxes)
+    if (!sandboxes.some((item) => same(item, dir))) sandboxes.push(dir)
     const result = Database.use((db) =>
       db
         .update(ProjectTable)
@@ -434,7 +458,8 @@ export namespace Project {
   export async function removeSandbox(id: ProjectID, directory: string) {
     const row = Database.use((db) => db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get())
     if (!row) throw new Error(`Project not found: ${id}`)
-    const sandboxes = row.sandboxes.filter((s) => s !== directory)
+    const dir = stored(directory)
+    const sandboxes = uniq(row.sandboxes).filter((item) => !same(item, dir))
     const result = Database.use((db) =>
       db
         .update(ProjectTable)

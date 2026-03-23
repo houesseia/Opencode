@@ -2,11 +2,18 @@ import { createEffect, createRoot } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
 import { createScopedCache } from "@/utils/scoped-cache"
+import { sessionScopeKey, sessionScopeParts } from "@/utils/session-key"
+import { createPathHelpers, filePathKey, type FilePath, type FilePathKey, type WorkspacePath } from "./path"
 import type { FileViewState, SelectedLineRange } from "./types"
 
-const WORKSPACE_KEY = "__workspace__"
 const MAX_FILE_VIEW_SESSIONS = 20
 const MAX_VIEW_FILES = 500
+const fileKey = (path: FilePath) => filePathKey(path)
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
 
 function normalizeSelectedLines(range: SelectedLineRange): SelectedLineRange {
   if (range.start <= range.end) return { ...range }
@@ -33,13 +40,59 @@ function equalSelectedLines(a: SelectedLineRange | null | undefined, b: Selected
   )
 }
 
-function createViewSession(dir: string, id: string | undefined) {
-  const legacyViewKey = `${dir}/file${id ? "/" + id : ""}.v1`
+function state(value: unknown): FileViewState | undefined {
+  if (!record(value)) return
+  return {
+    ...(num(value.scrollTop) !== undefined ? { scrollTop: num(value.scrollTop) } : {}),
+    ...(num(value.scrollLeft) !== undefined ? { scrollLeft: num(value.scrollLeft) } : {}),
+    ...(value.selectedLines === null ? { selectedLines: null } : record(value.selectedLines) ? { selectedLines: value.selectedLines as SelectedLineRange } : {}),
+  }
+}
 
+function merge(prev: FileViewState, next: FileViewState) {
+  return {
+    ...prev,
+    ...next,
+    ...(next.selectedLines !== undefined ? { selectedLines: next.selectedLines } : {}),
+  }
+}
+
+export function migrateFileViewState(dir: WorkspacePath, value: unknown) {
+  if (!record(value)) return value
+  if (!record(value.file)) return value
+
+  const path = createPathHelpers(() => dir)
+  let changed = false
+  const file: Record<FilePathKey, FileViewState> = {}
+
+  for (const [name, item] of Object.entries(value.file)) {
+    const next = state(item)
+    if (!next) {
+      changed = true
+      continue
+    }
+
+    const normalized = path.normalize(name)
+    const key = fileKey(normalized)
+    if (key !== name || file[key]) changed = true
+    file[key] = file[key] ? merge(file[key], next) : next
+  }
+
+  if (!changed) return value
+  return {
+    ...value,
+    file,
+  }
+}
+
+function createViewSession(dir: WorkspacePath, id: string | undefined) {
   const [view, setView, _, ready] = persisted(
-    Persist.scoped(dir, id, "file-view", [legacyViewKey]),
+    {
+      ...Persist.scoped(dir, id, "file-view", Persist.legacyScoped(dir, id, "file", "v1")),
+      migrate: (value) => migrateFileViewState(dir, value),
+    },
     createStore<{
-      file: Record<string, FileViewState>
+      file: Record<FilePathKey, FileViewState>
     }>({
       file: {},
     }),
@@ -47,7 +100,7 @@ function createViewSession(dir: string, id: string | undefined) {
 
   const meta = { pruned: false }
 
-  const pruneView = (keep?: string) => {
+  const pruneView = (keep?: FilePathKey) => {
     const keys = Object.keys(view.file)
     if (keys.length <= MAX_VIEW_FILES) return
 
@@ -56,7 +109,7 @@ function createViewSession(dir: string, id: string | undefined) {
 
     setView(
       produce((draft) => {
-        for (const key of drop) {
+        for (const key of drop as FilePathKey[]) {
           delete draft.file[key]
         }
       }),
@@ -70,42 +123,45 @@ function createViewSession(dir: string, id: string | undefined) {
     pruneView()
   })
 
-  const scrollTop = (path: string) => view.file[path]?.scrollTop
-  const scrollLeft = (path: string) => view.file[path]?.scrollLeft
-  const selectedLines = (path: string) => view.file[path]?.selectedLines
+  const scrollTop = (path: FilePath) => view.file[fileKey(path)]?.scrollTop
+  const scrollLeft = (path: FilePath) => view.file[fileKey(path)]?.scrollLeft
+  const selectedLines = (path: FilePath) => view.file[fileKey(path)]?.selectedLines
 
-  const setScrollTop = (path: string, top: number) => {
+  const setScrollTop = (path: FilePath, top: number) => {
+    const key = fileKey(path)
     setView(
       produce((draft) => {
-        const file = draft.file[path] ?? (draft.file[path] = {})
+        const file = draft.file[key] ?? (draft.file[key] = {})
         if (file.scrollTop === top) return
         file.scrollTop = top
       }),
     )
-    pruneView(path)
+    pruneView(key)
   }
 
-  const setScrollLeft = (path: string, left: number) => {
+  const setScrollLeft = (path: FilePath, left: number) => {
+    const key = fileKey(path)
     setView(
       produce((draft) => {
-        const file = draft.file[path] ?? (draft.file[path] = {})
+        const file = draft.file[key] ?? (draft.file[key] = {})
         if (file.scrollLeft === left) return
         file.scrollLeft = left
       }),
     )
-    pruneView(path)
+    pruneView(key)
   }
 
-  const setSelectedLines = (path: string, range: SelectedLineRange | null) => {
+  const setSelectedLines = (path: FilePath, range: SelectedLineRange | null) => {
+    const key = fileKey(path)
     const next = range ? normalizeSelectedLines(range) : null
     setView(
       produce((draft) => {
-        const file = draft.file[path] ?? (draft.file[path] = {})
+        const file = draft.file[key] ?? (draft.file[key] = {})
         if (equalSelectedLines(file.selectedLines, next)) return
         file.selectedLines = next
       }),
     )
-    pruneView(path)
+    pruneView(key)
   }
 
   return {
@@ -122,11 +178,9 @@ function createViewSession(dir: string, id: string | undefined) {
 export function createFileViewCache() {
   const cache = createScopedCache(
     (key) => {
-      const split = key.lastIndexOf("\n")
-      const dir = split >= 0 ? key.slice(0, split) : key
-      const id = split >= 0 ? key.slice(split + 1) : WORKSPACE_KEY
+      const scope = sessionScopeParts(key)
       return createRoot((dispose) => ({
-        value: createViewSession(dir, id === WORKSPACE_KEY ? undefined : id),
+        value: createViewSession(scope.dir, scope.id),
         dispose,
       }))
     },
@@ -137,8 +191,8 @@ export function createFileViewCache() {
   )
 
   return {
-    load: (dir: string, id: string | undefined) => {
-      const key = `${dir}\n${id ?? WORKSPACE_KEY}`
+    load: (dir: WorkspacePath, id: string | undefined) => {
+      const key = sessionScopeKey(dir, id)
       return cache.get(key).value
     },
     clear: () => cache.clear(),

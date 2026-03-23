@@ -1,124 +1,106 @@
-export function stripFileProtocol(input: string) {
-  if (!input.startsWith("file://")) return input
-  return input.slice("file://".length)
+import {
+  decodeFilePath,
+  getPathSeparator,
+  getPathRoot,
+  getWorkspaceRelativePath,
+  pathEqual,
+  pathKey,
+  stripFileProtocol,
+  stripQueryAndHash,
+  unquoteGitPath,
+  encodeFilePath,
+} from "@opencode-ai/util/path"
+
+export type PrettyPath = string
+export type WorkspacePath = PrettyPath
+export type ReviewPath = PrettyPath
+export type FilePath = PrettyPath
+export type FileUri = `file://${string}`
+
+export type WorkspaceKey = string & { _brand: "WorkspaceKey" }
+export type FilePathKey = string & { _brand: "FilePathKey" }
+type LegacyFileTabId = FileUri
+export const FILE_TAB_PREFIX = "tab:file:" as const
+export type FileTabId = `${typeof FILE_TAB_PREFIX}${string}`
+export type SessionTabId = "context" | "review" | FileTabId
+export type StoredSessionTabId = SessionTabId | FileUri
+export const ROOT_FILE_PATH = "" as FilePath
+export const ROOT_FILE_PATH_KEY = "" as FilePathKey
+
+export const workspacePathKey = (input: WorkspacePath) => pathKey(input) as WorkspaceKey
+
+export const reviewPathKey = (input: ReviewPath) => pathKey(input)
+
+export const filePathKey = (input: FilePath) => pathKey(input) as FilePathKey
+
+const legacyTabPath = (input: string) => {
+  if (!input.startsWith("file://")) return
+  const path = decodeFilePath(stripQueryAndHash(stripFileProtocol(input)))
+  if (getPathRoot(path)) return
+  if (path.startsWith("/") || path.startsWith("\\")) return
+  return path
 }
 
-export function stripQueryAndHash(input: string) {
-  const hashIndex = input.indexOf("#")
-  const queryIndex = input.indexOf("?")
+const stripTab = (input: string) => (input.startsWith(FILE_TAB_PREFIX) ? input.slice(FILE_TAB_PREFIX.length) : input)
 
-  if (hashIndex !== -1 && queryIndex !== -1) {
-    return input.slice(0, Math.min(hashIndex, queryIndex))
+export const isFileTab = (input: string): input is FileTabId | LegacyFileTabId => {
+  if (input.startsWith(FILE_TAB_PREFIX)) return true
+  return legacyTabPath(input) !== undefined
+}
+
+export const filePathEqual = (a: FilePath | undefined, b: FilePath | undefined) => pathEqual(a, b)
+
+export const filePathFromKey = (input: FilePathKey) => input as FilePath
+
+export const normalizeFilePath = (input: string) => filePathFromKey(pathKey(input) as FilePathKey)
+
+export function filePathParentKey(input: FilePathKey) {
+  const split = input.lastIndexOf("/")
+  if (split === -1) return ROOT_FILE_PATH_KEY
+  return input.slice(0, split) as FilePathKey
+}
+
+export function filePathName(input: FilePathKey) {
+  const split = input.lastIndexOf("/")
+  if (split === -1) return input
+  return input.slice(split + 1)
+}
+
+export function filePathAncestorKeys(input: FilePathKey) {
+  const out: FilePathKey[] = []
+
+  for (let key = filePathParentKey(input); key !== ROOT_FILE_PATH_KEY; key = filePathParentKey(key)) {
+    out.unshift(key)
   }
 
-  if (hashIndex !== -1) return input.slice(0, hashIndex)
-  if (queryIndex !== -1) return input.slice(0, queryIndex)
-  return input
+  return out
 }
 
-export function unquoteGitPath(input: string) {
-  if (!input.startsWith('"')) return input
-  if (!input.endsWith('"')) return input
-  const body = input.slice(1, -1)
-  const bytes: number[] = []
+export function filePathDescendsFrom(input: FilePathKey, parent: FilePathKey) {
+  if (parent === ROOT_FILE_PATH_KEY) return input !== ROOT_FILE_PATH_KEY
+  return input.startsWith(parent + "/")
+}
 
-  for (let i = 0; i < body.length; i++) {
-    const char = body[i]!
-    if (char !== "\\") {
-      bytes.push(char.charCodeAt(0))
-      continue
-    }
+export function dedupeFilePaths(paths: readonly FilePath[]) {
+  const seen = new Set<FilePathKey>()
+  const out: FilePath[] = []
 
-    const next = body[i + 1]
-    if (!next) {
-      bytes.push("\\".charCodeAt(0))
-      continue
-    }
-
-    if (next >= "0" && next <= "7") {
-      const chunk = body.slice(i + 1, i + 4)
-      const match = chunk.match(/^[0-7]{1,3}/)
-      if (!match) {
-        bytes.push(next.charCodeAt(0))
-        i++
-        continue
-      }
-      bytes.push(parseInt(match[0], 8))
-      i += match[0].length
-      continue
-    }
-
-    const escaped =
-      next === "n"
-        ? "\n"
-        : next === "r"
-          ? "\r"
-          : next === "t"
-            ? "\t"
-            : next === "b"
-              ? "\b"
-              : next === "f"
-                ? "\f"
-                : next === "v"
-                  ? "\v"
-                  : next === "\\" || next === '"'
-                    ? next
-                    : undefined
-
-    bytes.push((escaped ?? next).charCodeAt(0))
-    i++
+  for (const path of paths) {
+    const key = filePathKey(path)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(path)
   }
 
-  return new TextDecoder().decode(new Uint8Array(bytes))
+  return out
 }
 
-export function decodeFilePath(input: string) {
-  try {
-    return decodeURIComponent(input)
-  } catch {
-    return input
-  }
-}
-
-export function encodeFilePath(filepath: string): string {
-  // Normalize Windows paths: convert backslashes to forward slashes
-  let normalized = filepath.replace(/\\/g, "/")
-
-  // Handle Windows absolute paths (D:/path -> /D:/path for proper file:// URLs)
-  if (/^[A-Za-z]:/.test(normalized)) {
-    normalized = "/" + normalized
-  }
-
-  // Encode each path segment (preserving forward slashes as path separators)
-  // Keep the colon in Windows drive letters (`/C:/...`) so downstream file URL parsers
-  // can reliably detect drives.
-  return normalized
-    .split("/")
-    .map((segment, index) => {
-      if (index === 1 && /^[A-Za-z]:$/.test(segment)) return segment
-      return encodeURIComponent(segment)
-    })
-    .join("/")
-}
-
-export function createPathHelpers(scope: () => string) {
-  const normalize = (input: string) => {
+export function createPathHelpers(scope: () => WorkspacePath) {
+  const normalize = (input: string): FilePath => {
     const root = scope()
 
-    let path = unquoteGitPath(decodeFilePath(stripQueryAndHash(stripFileProtocol(input))))
-
-    // Separator-agnostic prefix stripping for Cygwin/native Windows compatibility
-    // Only case-insensitive on Windows (drive letter or UNC paths)
-    const windows = /^[A-Za-z]:/.test(root) || root.startsWith("\\\\")
-    const canonRoot = windows ? root.replace(/\\/g, "/").toLowerCase() : root.replace(/\\/g, "/")
-    const canonPath = windows ? path.replace(/\\/g, "/").toLowerCase() : path.replace(/\\/g, "/")
-    if (
-      canonPath.startsWith(canonRoot) &&
-      (canonRoot.endsWith("/") || canonPath === canonRoot || canonPath[canonRoot.length] === "/")
-    ) {
-      // Slice from original path to preserve native separators
-      path = path.slice(root.length)
-    }
+    let path = unquoteGitPath(decodeFilePath(stripQueryAndHash(stripFileProtocol(stripTab(input)))))
+    path = getWorkspaceRelativePath(path, root)
 
     if (path.startsWith("./") || path.startsWith(".\\")) {
       path = path.slice(2)
@@ -130,21 +112,41 @@ export function createPathHelpers(scope: () => string) {
     return path
   }
 
-  const tab = (input: string) => {
+  const display = (input: string): FilePath => {
     const path = normalize(input)
-    return `file://${encodeFilePath(path)}`
+    if (getPathSeparator(scope()) === "/") return path
+    return path.replace(/\//g, "\\")
+  }
+
+  const tab = (input: FilePath): FileTabId => {
+    const path = normalize(input)
+    return `${FILE_TAB_PREFIX}${encodeFilePath(path)}`
+  }
+
+  const key = (input: string) => filePathKey(normalize(input))
+
+  const dirKey = (input: string) => filePathKey(normalizeDir(input))
+
+  const normalizeTab = (input: string) => {
+    const path = pathFromTab(input)
+    if (!path) return input
+    return tab(path)
   }
 
   const pathFromTab = (tabValue: string) => {
-    if (!tabValue.startsWith("file://")) return
+    if (!isFileTab(tabValue)) return
     return normalize(tabValue)
   }
 
-  const normalizeDir = (input: string) => normalize(input).replace(/\/+$/, "")
+  const normalizeDir = (input: string): FilePath => normalize(input).replace(/[\\/]+$/, "")
 
   return {
     normalize,
+    display,
+    key,
+    dirKey,
     tab,
+    normalizeTab,
     pathFromTab,
     normalizeDir,
   }

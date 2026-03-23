@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { filePathKey } from "./path"
 import { invalidateFromWatcher } from "./watcher"
 
 describe("file watcher invalidation", () => {
@@ -15,10 +16,34 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: (path) => path === "src/new.ts",
+        file: (key) => (key === filePathKey("src/new.ts") ? "src/new.ts" : undefined),
+        dir: (key) => (key === filePathKey("src") ? "src" : undefined),
         loadFile: (path) => loads.push(path),
-        node: () => undefined,
-        isDirLoaded: (path) => path === "src",
+        refreshDir: (path) => refresh.push(path),
+      },
+    )
+
+    expect(loads).toEqual(["src/new.ts"])
+    expect(refresh).toEqual(["src"])
+  })
+
+  test("matches loaded files and parents across slash variants", () => {
+    const loads: string[] = []
+    const refresh: string[] = []
+
+    invalidateFromWatcher(
+      {
+        type: "file.watcher.updated",
+        properties: {
+          file: "src\\new.ts",
+          event: "add",
+        },
+      },
+      {
+        normalize: (input) => input,
+        file: (key) => (key === filePathKey("src/new.ts") ? "src/new.ts" : undefined),
+        dir: (key) => (key === filePathKey("src") ? "src" : undefined),
+        loadFile: (path) => loads.push(path),
         refreshDir: (path) => refresh.push(path),
       },
     )
@@ -40,17 +65,10 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: () => false,
-        isOpen: (path) => path === "src/open.ts",
+        file: () => undefined,
+        open: (key) => (key === filePathKey("src/open.ts") ? "src/open.ts" : undefined),
+        dir: () => undefined,
         loadFile: (path) => loads.push(path),
-        node: () => ({
-          path: "src/open.ts",
-          type: "file",
-          name: "open.ts",
-          absolute: "/repo/src/open.ts",
-          ignored: false,
-        }),
-        isDirLoaded: () => false,
         refreshDir: () => {},
       },
     )
@@ -71,10 +89,9 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: () => false,
+        file: () => undefined,
+        dir: (key) => (key === filePathKey("src") ? "src" : undefined),
         loadFile: () => {},
-        node: () => ({ path: "src", type: "directory", name: "src", absolute: "/repo/src", ignored: false }),
-        isDirLoaded: (path) => path === "src",
         refreshDir: (path) => refresh.push(path),
       },
     )
@@ -89,21 +106,37 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: () => false,
+        file: () => undefined,
+        dir: () => undefined,
         loadFile: () => {},
-        node: () => ({
-          path: "src/file.ts",
-          type: "file",
-          name: "file.ts",
-          absolute: "/repo/src/file.ts",
-          ignored: false,
-        }),
-        isDirLoaded: () => true,
         refreshDir: (path) => refresh.push(path),
       },
     )
 
     expect(refresh).toEqual(["src"])
+  })
+
+  test("refreshes changed directories across slash variants", () => {
+    const refresh: string[] = []
+
+    invalidateFromWatcher(
+      {
+        type: "file.watcher.updated",
+        properties: {
+          file: "src\\nested",
+          event: "change",
+        },
+      },
+      {
+        normalize: (input) => input,
+        file: () => undefined,
+        dir: (key) => (key === filePathKey("src/nested") ? "src/nested" : undefined),
+        loadFile: () => {},
+        refreshDir: (path) => refresh.push(path),
+      },
+    )
+
+    expect(refresh).toEqual(["src/nested"])
   })
 
   test("ignores invalid or git watcher updates", () => {
@@ -119,12 +152,30 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: () => true,
+        file: () => "src/a.ts",
+        dir: () => "src",
         loadFile: () => {
           throw new Error("should not load")
         },
-        node: () => undefined,
-        isDirLoaded: () => true,
+        refreshDir: (path) => refresh.push(path),
+      },
+    )
+
+    invalidateFromWatcher(
+      {
+        type: "file.watcher.updated",
+        properties: {
+          file: ".git\\index.lock",
+          event: "change",
+        },
+      },
+      {
+        normalize: (input) => input,
+        file: () => "src/a.ts",
+        dir: () => "src",
+        loadFile: () => {
+          throw new Error("should not load")
+        },
         refreshDir: (path) => refresh.push(path),
       },
     )
@@ -136,10 +187,9 @@ describe("file watcher invalidation", () => {
       },
       {
         normalize: (input) => input,
-        hasFile: () => false,
+        file: () => undefined,
+        dir: () => "src",
         loadFile: () => {},
-        node: () => undefined,
-        isDirLoaded: () => true,
         refreshDir: (path) => refresh.push(path),
       },
     )

@@ -1,6 +1,7 @@
 import { GlobalBus } from "@/bus/global"
 import { disposeInstance } from "@/effect/instance-registry"
-import { Filesystem } from "@/util/filesystem"
+import { Path } from "@/path/path"
+import type { PathKey, PrettyPath } from "@/path/schema"
 import { iife } from "@/util/iife"
 import { Log } from "@/util/log"
 import { Context } from "../util/context"
@@ -8,18 +9,18 @@ import { Project } from "./project"
 import { State } from "./state"
 
 export interface Shape {
-  directory: string
-  worktree: string
+  directory: PrettyPath
+  worktree: PrettyPath
   project: Project.Info
 }
 const context = Context.create<Shape>("instance")
-const cache = new Map<string, Promise<Shape>>()
+const cache = new Map<PathKey, Promise<Shape>>()
 
 const disposal = {
   all: undefined as Promise<void> | undefined,
 }
 
-function emit(directory: string) {
+function emit(directory: PrettyPath) {
   GlobalBus.emit("event", {
     directory,
     payload: {
@@ -31,7 +32,12 @@ function emit(directory: string) {
   })
 }
 
-function boot(input: { directory: string; init?: () => Promise<any>; project?: Project.Info; worktree?: string }) {
+function boot(input: {
+  directory: PrettyPath
+  init?: () => Promise<any>
+  project?: Project.Info
+  worktree?: PrettyPath
+}) {
   return iife(async () => {
     const ctx =
       input.project && input.worktree
@@ -52,26 +58,28 @@ function boot(input: { directory: string; init?: () => Promise<any>; project?: P
   })
 }
 
-function track(directory: string, next: Promise<Shape>) {
+function track(key: PathKey, next: Promise<Shape>) {
   const task = next.catch((error) => {
-    if (cache.get(directory) === task) cache.delete(directory)
+    if (cache.get(key) === task) cache.delete(key)
     throw error
   })
-  cache.set(directory, task)
+  cache.set(key, task)
   return task
 }
 
 export const Instance = {
   async provide<R>(input: { directory: string; init?: () => Promise<any>; fn: () => R }): Promise<R> {
-    const directory = Filesystem.resolve(input.directory)
-    let existing = cache.get(directory)
+    const key = Path.key(input.directory)
+    let existing = cache.get(key)
     if (!existing) {
-      Log.Default.info("creating instance", { directory })
       existing = track(
-        directory,
-        boot({
-          directory,
-          init: input.init,
+        key,
+        Path.truecase(input.directory).then((directory) => {
+          Log.Default.info("creating instance", { directory })
+          return boot({
+            directory,
+            init: input.init,
+          })
         }),
       )
     }
@@ -83,10 +91,10 @@ export const Instance = {
   get current() {
     return context.use()
   },
-  get directory() {
+  get directory(): PrettyPath {
     return context.use().directory
   },
-  get worktree() {
+  get worktree(): PrettyPath {
     return context.use().worktree
   },
   get project() {
@@ -98,11 +106,11 @@ export const Instance = {
    * Paths within the worktree but outside the working directory should not trigger external_directory permission.
    */
   containsPath(filepath: string) {
-    if (Filesystem.contains(Instance.directory, filepath)) return true
+    if (Path.contains(Instance.directory, filepath)) return true
     // Non-git projects set worktree to "/" which would match ANY absolute path.
     // Skip worktree check in this case to preserve external_directory permissions.
     if (Instance.worktree === "/") return false
-    return Filesystem.contains(Instance.worktree, filepath)
+    return Path.contains(Instance.worktree, filepath)
   },
   /**
    * Captures the current instance ALS context and returns a wrapper that
@@ -117,19 +125,33 @@ export const Instance = {
     return State.create(() => Instance.directory, init, dispose)
   },
   async reload(input: { directory: string; init?: () => Promise<any>; project?: Project.Info; worktree?: string }) {
-    const directory = Filesystem.resolve(input.directory)
+    const key = Path.key(input.directory)
+    const existing = cache.get(key)
+    const ctx = await existing?.catch(() => undefined)
+    const directory = ctx?.directory ?? (await Path.truecase(input.directory))
     Log.Default.info("reloading instance", { directory })
     await Promise.all([State.dispose(directory), disposeInstance(directory)])
-    cache.delete(directory)
-    const next = track(directory, boot({ ...input, directory }))
+    cache.delete(key)
+    const next = track(
+      key,
+      Promise.all([Promise.resolve(directory), input.worktree ? Path.truecase(input.worktree) : undefined]).then(
+        ([directory, worktree]) =>
+          boot({
+            ...input,
+            directory,
+            worktree,
+          }),
+      ),
+    )
     emit(directory)
     return await next
   },
   async dispose() {
     const directory = Instance.directory
+    const key = Path.key(directory)
     Log.Default.info("disposing instance", { directory })
     await Promise.all([State.dispose(directory), disposeInstance(directory)])
-    cache.delete(directory)
+    cache.delete(key)
     emit(directory)
   },
   async disposeAll() {

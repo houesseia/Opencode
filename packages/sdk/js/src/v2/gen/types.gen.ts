@@ -18,6 +18,13 @@ export type EventInstallationUpdateAvailable = {
   }
 }
 
+export type EventFileEdited = {
+  type: "file.edited"
+  properties: {
+    file: string
+  }
+}
+
 export type Project = {
   id: string
   worktree: string
@@ -73,6 +80,7 @@ export type EventLspClientDiagnostics = {
   properties: {
     serverID: string
     path: string
+    pathKey: string
   }
 }
 
@@ -80,13 +88,6 @@ export type EventLspUpdated = {
   type: "lsp.updated"
   properties: {
     [key: string]: unknown
-  }
-}
-
-export type EventFileEdited = {
-  type: "file.edited"
-  properties: {
-    file: string
   }
 }
 
@@ -1881,6 +1882,7 @@ export type McpStatus =
   | McpStatusNeedsClientRegistration
 
 export type Path = {
+  os: "macos" | "windows" | "linux"
   home: string
   state: string
   config: string

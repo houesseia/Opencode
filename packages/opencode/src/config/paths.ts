@@ -1,11 +1,11 @@
 import path from "path"
-import os from "os"
 import z from "zod"
 import { type ParseError as JsoncParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser"
 import { NamedError } from "@opencode-ai/util/error"
 import { Filesystem } from "@/util/filesystem"
 import { Flag } from "@/flag/flag"
 import { Global } from "@/global"
+import { Path } from "@/path/path"
 
 export namespace ConfigPaths {
   export async function projectFiles(name: string, directory: string, worktree: string) {
@@ -78,7 +78,7 @@ export namespace ConfigPaths {
   }
 
   function dir(input: ParseSource) {
-    return typeof input === "string" ? path.dirname(input) : input.dir
+    return typeof input === "string" ? path.dirname(Path.pretty(input)) : input.dir
   }
 
   /** Apply {env:VAR} and {file:path} substitutions to config text. */
@@ -108,12 +108,8 @@ export namespace ConfigPaths {
         continue
       }
 
-      let filePath = token.replace(/^\{file:/, "").replace(/\}$/, "")
-      if (filePath.startsWith("~/")) {
-        filePath = path.join(os.homedir(), filePath.slice(2))
-      }
-
-      const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(configDir, filePath)
+      const filePath = Path.expand(token.replace(/^\{file:/, "").replace(/\}$/, ""))
+      const resolvedPath = Path.pretty(filePath, { cwd: configDir })
       const fileContent = (
         await Filesystem.readText(resolvedPath).catch((error: NodeJS.ErrnoException) => {
           if (missing === "empty") return ""

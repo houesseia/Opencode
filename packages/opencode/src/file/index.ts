@@ -1,4 +1,6 @@
 import { BusEvent } from "@/bus/bus-event"
+import { Path } from "@/path/path"
+import { Instance } from "@/project/instance"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRunPromise } from "@/effect/run-service"
 import { git } from "@/util/git"
@@ -10,13 +12,16 @@ import ignore from "ignore"
 import path from "path"
 import z from "zod"
 import { Global } from "../global"
-import { Instance } from "../project/instance"
 import { Filesystem } from "../util/filesystem"
 import { Log } from "../util/log"
 import { Protected } from "./protected"
 import { Ripgrep } from "./ripgrep"
+import type { PrettyPath, RepoPath } from "@/path/schema"
 
 export namespace File {
+  const repo = (input: RepoPath | string) =>
+    Path.isAbsolute(input) ? Path.repoFrom(Instance.directory, input) : Path.repo(input)
+
   export const Info = z
     .object({
       path: z.string(),
@@ -28,7 +33,9 @@ export namespace File {
       ref: "File",
     })
 
-  export type Info = z.infer<typeof Info>
+  export type Info = Omit<z.infer<typeof Info>, "path"> & {
+    path: RepoPath
+  }
 
   export const Node = z
     .object({
@@ -41,7 +48,10 @@ export namespace File {
     .meta({
       ref: "FileNode",
     })
-  export type Node = z.infer<typeof Node>
+  export type Node = Omit<z.infer<typeof Node>, "path" | "absolute"> & {
+    path: RepoPath
+    absolute: PrettyPath
+  }
 
   export const Content = z
     .object({
@@ -284,7 +294,7 @@ export namespace File {
     heif: "image/heif",
   }
 
-  type Entry = { files: string[]; dirs: string[] }
+  type Entry = { files: RepoPath[]; dirs: RepoPath[] }
 
   const ext = (file: string) => path.extname(file).toLowerCase().slice(1)
   const name = (file: string) => path.basename(file).toLowerCase()
@@ -305,23 +315,20 @@ export namespace File {
     return ["image", "audio", "video", "font", "model", "multipart"].includes(top)
   }
 
-  const hidden = (item: string) => {
-    const normalized = item.replaceAll("\\", "/").replace(/\/+$/, "")
-    return normalized.split("/").some((part) => part.startsWith(".") && part.length > 1)
-  }
-
-  const sortHiddenLast = (items: string[], prefer: boolean) => {
+  const sortHiddenLast = <T extends string>(items: T[], prefer: boolean) => {
     if (prefer) return items
-    const visible: string[] = []
-    const hiddenItems: string[] = []
+    const visible: T[] = []
+    const hiddenItems: T[] = []
     for (const item of items) {
-      if (hidden(item)) hiddenItems.push(item)
+      if (Path.hidden(item)) hiddenItems.push(item)
       else visible.push(item)
     }
     return [...visible, ...hiddenItems]
   }
 
   interface State {
+    root: Promise<PrettyPath>
+    worktree: Promise<PrettyPath | undefined>
     cache: Entry
     fiber: Fiber.Fiber<void> | undefined
   }
@@ -329,14 +336,14 @@ export namespace File {
   export interface Interface {
     readonly init: () => Effect.Effect<void>
     readonly status: () => Effect.Effect<File.Info[]>
-    readonly read: (file: string) => Effect.Effect<File.Content>
-    readonly list: (dir?: string) => Effect.Effect<File.Node[]>
+    readonly read: (file: RepoPath) => Effect.Effect<File.Content>
+    readonly list: (dir?: RepoPath) => Effect.Effect<File.Node[]>
     readonly search: (input: {
       query: string
       limit?: number
       dirs?: boolean
       type?: "file" | "directory"
-    }) => Effect.Effect<string[]>
+    }) => Effect.Effect<RepoPath[]>
   }
 
   export class Service extends ServiceMap.Service<Service, Interface>()("@opencode/File") {}
@@ -344,14 +351,24 @@ export namespace File {
   export const layer = Layer.effect(
     Service,
     Effect.gen(function* () {
-      const state = yield* InstanceState.make<State>(
-        Effect.fn("File.state")(() =>
+      const store = yield* InstanceState.make<State>(
+        Effect.fn("File.state")((ctx) =>
           Effect.succeed({
+            root: Path.physical(ctx.directory),
+            worktree: ctx.worktree === "/" ? Promise.resolve(undefined) : Path.physical(ctx.worktree),
             cache: { files: [], dirs: [] } as Entry,
             fiber: undefined as Fiber.Fiber<void> | undefined,
           }),
         ),
       )
+
+      const allow = async (state: State, input: string) => {
+        const file = await Path.physical(input)
+        if (Path.contains(await state.root, file)) return true
+        const worktree = await state.worktree
+        if (!worktree) return false
+        return Path.contains(worktree, file)
+      }
 
       const scan = Effect.fn("File.scan")(function* () {
         if (Instance.directory === path.parse(Instance.directory).root) return
@@ -360,7 +377,7 @@ export namespace File {
 
         yield* Effect.promise(async () => {
           if (isGlobalHome) {
-            const dirs = new Set<string>()
+            const dirs = new Set<RepoPath>()
             const protectedNames = Protected.names()
             const ignoreNested = new Set(["node_modules", "dist", "build", "target", "vendor"])
             const shouldIgnoreName = (name: string) => name.startsWith(".") || protectedNames.has(name)
@@ -372,14 +389,14 @@ export namespace File {
             for (const entry of top) {
               if (!entry.isDirectory()) continue
               if (shouldIgnoreName(entry.name)) continue
-              dirs.add(entry.name + "/")
+              dirs.add(Path.repo(`${entry.name}/`))
 
               const base = path.join(Instance.directory, entry.name)
               const children = await fs.promises.readdir(base, { withFileTypes: true }).catch(() => [] as fs.Dirent[])
               for (const child of children) {
                 if (!child.isDirectory()) continue
                 if (shouldIgnoreNested(child.name)) continue
-                dirs.add(entry.name + "/" + child.name + "/")
+                dirs.add(Path.repo(`${entry.name}/${child.name}/`))
               }
             }
 
@@ -387,29 +404,31 @@ export namespace File {
           } else {
             const seen = new Set<string>()
             for await (const file of Ripgrep.files({ cwd: Instance.directory })) {
-              next.files.push(file)
-              let current = file
-              while (true) {
-                const dir = path.dirname(current)
-                if (dir === ".") break
-                if (dir === current) break
-                current = dir
-                if (seen.has(dir)) continue
-                seen.add(dir)
-                next.dirs.push(dir + "/")
+              const key = Path.repo(file)
+              next.files.push(key)
+              let dir = Path.repoParent(key)
+              while (dir !== ".") {
+                const item = Path.repo(`${dir}/`)
+                if (seen.has(item)) {
+                  dir = Path.repoParent(dir)
+                  continue
+                }
+                seen.add(item)
+                next.dirs.push(item)
+                dir = Path.repoParent(dir)
               }
             }
           }
         })
 
-        const s = yield* InstanceState.get(state)
+        const s = yield* InstanceState.get(store)
         s.cache = next
       })
 
       const scope = yield* Scope.Scope
 
       const ensure = Effect.fn("File.ensure")(function* () {
-        const s = yield* InstanceState.get(state)
+        const s = yield* InstanceState.get(store)
         if (!s.fiber)
           s.fiber = yield* scan().pipe(
             Effect.catchCause(() => Effect.void),
@@ -437,7 +456,7 @@ export namespace File {
             })
           ).text()
 
-          const changed: File.Info[] = []
+          const changed: Array<Omit<File.Info, "path"> & { path: string }> = []
 
           if (diffOutput.trim()) {
             for (const line of diffOutput.trim().split("\n")) {
@@ -517,19 +536,20 @@ export namespace File {
             const full = path.isAbsolute(item.path) ? item.path : path.join(Instance.directory, item.path)
             return {
               ...item,
-              path: path.relative(Instance.directory, full),
+              path: Path.repoFrom(Instance.directory, full),
             }
           })
         })
       })
 
-      const read = Effect.fn("File.read")(function* (file: string) {
+      const read = Effect.fn("File.read")(function* (file: RepoPath) {
+        const state = yield* InstanceState.get(store)
         return yield* Effect.promise(async (): Promise<File.Content> => {
           using _ = log.time("read", { file })
-          const full = path.join(Instance.directory, file)
+          const full = Path.join(Instance.directory, file)
 
-          if (!Instance.containsPath(full)) {
-            throw new Error("Access denied: path escapes project directory")
+          if (!(await allow(state, full))) {
+            throw new Error(`Access denied: path escapes project directory`)
           }
 
           if (isImageByExtension(file)) {
@@ -604,7 +624,8 @@ export namespace File {
         })
       })
 
-      const list = Effect.fn("File.list")(function* (dir?: string) {
+      const list = Effect.fn("File.list")(function* (dir?: RepoPath) {
+        const state = yield* InstanceState.get(store)
         return yield* Effect.promise(async () => {
           const exclude = [".git", ".DS_Store"]
           let ignored = (_: string) => false
@@ -621,23 +642,23 @@ export namespace File {
             ignored = ig.ignores.bind(ig)
           }
 
-          const resolved = dir ? path.join(Instance.directory, dir) : Instance.directory
-          if (!Instance.containsPath(resolved)) {
+          const resolved = dir ? Path.join(Instance.directory, dir) : Instance.directory
+          if (!(await allow(state, resolved))) {
             throw new Error("Access denied: path escapes project directory")
           }
 
           const nodes: File.Node[] = []
           for (const entry of await fs.promises.readdir(resolved, { withFileTypes: true }).catch(() => [])) {
             if (exclude.includes(entry.name)) continue
-            const absolute = path.join(resolved, entry.name)
-            const file = path.relative(Instance.directory, absolute)
+            const absolute = Path.join(resolved, entry.name)
+            const file = Path.repoFrom(Instance.directory, absolute)
             const type = entry.isDirectory() ? "directory" : "file"
             nodes.push({
               name: entry.name,
               path: file,
               absolute,
               type,
-              ignored: ignored(type === "directory" ? file + "/" : file),
+              ignored: ignored(type === "directory" ? Path.repo(`${file}/`) : file),
             })
           }
 
@@ -655,7 +676,7 @@ export namespace File {
         type?: "file" | "directory"
       }) {
         yield* ensure()
-        const { cache } = yield* InstanceState.get(state)
+        const { cache } = yield* InstanceState.get(store)
 
         return yield* Effect.promise(async () => {
           const query = input.query.trim()
@@ -679,7 +700,7 @@ export namespace File {
           const output = kind === "directory" ? sortHiddenLast(sorted, preferHidden).slice(0, limit) : sorted
 
           log.info("search", { query, kind, results: output.length })
-          return output
+          return output as RepoPath[]
         })
       })
 
@@ -698,12 +719,12 @@ export namespace File {
     return runPromise((svc) => svc.status())
   }
 
-  export async function read(file: string): Promise<Content> {
-    return runPromise((svc) => svc.read(file))
+  export async function read(file: RepoPath | string): Promise<Content> {
+    return runPromise((svc) => svc.read(repo(file)))
   }
 
-  export async function list(dir?: string) {
-    return runPromise((svc) => svc.list(dir))
+  export async function list(dir?: RepoPath | string) {
+    return runPromise((svc) => svc.list(dir ? repo(dir) : undefined))
   }
 
   export async function search(input: { query: string; limit?: number; dirs?: boolean; type?: "file" | "directory" }) {
