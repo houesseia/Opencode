@@ -256,6 +256,10 @@ export namespace LLM {
           "x-opencode-request": input.user.id,
           "x-opencode-client": Flag.OPENCODE_CLIENT,
         }),
+        ...(input.model.providerID === "anthropic" &&
+          auth?.type === "oauth" && {
+            "User-Agent": ProviderTransform.CLAUDE_CODE_USER_AGENT,
+          }),
         ...input.model.headers,
         ...headers,
       },
@@ -268,7 +272,10 @@ export namespace LLM {
             async transformParams(args) {
               if (args.type === "stream") {
                 // @ts-expect-error
-                args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
+                args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, {
+                  ...options,
+                  authType: auth?.type,
+                })
               }
               return args.params
             },
