@@ -23,6 +23,7 @@ import { SystemPrompt } from "./system"
 import { Flag } from "@/flag/flag"
 import { Permission } from "@/permission"
 import { Auth } from "@/auth"
+import { Telemetry, SpanKind } from "@/telemetry"
 
 export namespace LLM {
   const log = Log.create({ service: "llm" })
@@ -45,7 +46,19 @@ export namespace LLM {
 
   export type StreamOutput = StreamTextResult<ToolSet, unknown>
 
-  export async function stream(input: StreamInput) {
+  export const stream = async (input: StreamInput): Promise<StreamOutput> => {
+    const span = Telemetry.span(`gen_ai.chat ${input.agent.name}`, {
+      "gen_ai.system": input.model.providerID,
+      "gen_ai.operation.name": "chat",
+      "gen_ai.request.model": input.model.id,
+      "session.id": input.sessionID,
+      "agent.name": input.agent.name,
+      "server.address": input.model.api.url ? new URL(input.model.api.url).hostname : input.model.providerID,
+    }, SpanKind.CLIENT)
+    return streamImpl(input, span)
+  }
+
+  const streamImpl = async (input: StreamInput, span: ReturnType<typeof Telemetry.span>): Promise<StreamOutput> => {
     const l = log
       .clone()
       .tag("providerID", input.model.providerID)
@@ -165,6 +178,67 @@ export namespace LLM {
 
     const tools = await resolveTools(input)
 
+    // Add GenAI events for system and user messages
+    if (Telemetry.shouldCaptureMessageContent()) {
+      span.addEvent("gen_ai.system.message", {
+        "gen_ai.event.content": JSON.stringify({ role: "system", content: system.join("\n") }),
+      })
+      const userContent = input.messages
+        .filter((m) => m.role === "user")
+        .map((m) => {
+          if (typeof m.content === "string") return m.content
+          if (Array.isArray(m.content)) return m.content.filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n")
+          return String(m.content)
+        })
+        .join("\n")
+      if (userContent) {
+        span.addEvent("gen_ai.user.message", {
+          "gen_ai.event.content": JSON.stringify({ role: "user", content: userContent }),
+        })
+      }
+      // Add GenAI events for assistant and tool messages from conversation history
+      for (const msg of input.messages) {
+        if (msg.role === "assistant" && Array.isArray(msg.content)) {
+          const text = (msg.content as any[])
+            .filter((p) => p.type === "text")
+            .map((p) => p.text)
+            .join("\n") || undefined
+          const calls = (msg.content as any[])
+            .filter((p) => p.type === "tool-call")
+            .map((p) => ({
+              id: p.toolCallId,
+              type: "function",
+              function: {
+                name: p.toolName,
+                arguments: p.input,
+              },
+            }))
+          if (text || calls.length > 0) {
+            span.addEvent("gen_ai.assistant.message", {
+              "gen_ai.event.content": JSON.stringify({
+                content: text,
+                tool_calls: calls.length > 0 ? calls : undefined,
+              }),
+            })
+          }
+        }
+        if (msg.role === "tool" && Array.isArray(msg.content)) {
+          for (const part of msg.content as any[]) {
+            if (part.type === "tool-result") {
+              const raw = part.output
+              const val = typeof raw === "object" && raw !== null && "output" in raw ? raw.output : raw
+              span.addEvent("gen_ai.tool.message", {
+                "gen_ai.event.content": JSON.stringify({
+                  id: part.toolCallId,
+                  content: typeof val === "string" ? val : JSON.stringify(val),
+                }),
+              })
+            }
+          }
+        }
+      }
+    }
+
     // LiteLLM and some Anthropic proxies require the tools parameter to be present
     // when message history contains tool calls, even if no tools are being used.
     // Add a dummy tool that is never called to satisfy this validation.
@@ -183,6 +257,22 @@ export namespace LLM {
         inputSchema: jsonSchema({ type: "object", properties: {} }),
         execute: async () => ({ output: "", title: "", metadata: {} }),
       })
+    }
+
+    // Add tool definitions attribute
+    const toolNames = Object.keys(tools)
+    if (toolNames.length > 0) {
+      const toolDefs = toolNames.map((name) => {
+        const tool = tools[name]
+        const schema = tool.inputSchema as any
+        return {
+          type: "function",
+          name,
+          description: tool.description,
+          parameters: schema?.jsonSchema ?? schema,
+        }
+      })
+      span.setAttribute("gen_ai.tool.definitions", JSON.stringify(toolDefs))
     }
 
     // Wire up toolExecutor for DWS workflow models so that tool calls
@@ -214,6 +304,37 @@ export namespace LLM {
     }
 
     return streamText({
+      onFinish(result) {
+        // Add GenAI output event and token usage to the gen_ai.chat span
+        if (Telemetry.shouldCaptureMessageContent() && (result.text || result.toolCalls?.length)) {
+          const msg: Record<string, any> = {}
+          if (result.text) msg.content = result.text
+          if (result.toolCalls?.length) {
+            msg.tool_calls = result.toolCalls.map((tc: any) => ({
+              id: tc.toolCallId,
+              type: "function",
+              function: {
+                name: tc.toolName,
+                arguments: tc.args,
+              },
+            }))
+          }
+          span.addEvent("gen_ai.choice", {
+            "gen_ai.event.content": JSON.stringify({
+              finish_reason: result.finishReason,
+              index: 0,
+              message: msg,
+            }),
+          })
+        }
+        span.setAttribute("gen_ai.usage.input_tokens", result.usage?.inputTokens ?? 0)
+        span.setAttribute("gen_ai.usage.output_tokens", result.usage?.outputTokens ?? 0)
+        span.setAttribute("gen_ai.response.finish_reason", result.finishReason)
+        if (result.response?.modelId) {
+          span.setAttribute("gen_ai.response.model", result.response.modelId)
+        }
+        span.end()
+      },
       onError(error) {
         l.error("stream error", {
           error,
@@ -280,11 +401,7 @@ export namespace LLM {
         ],
       }),
       experimental_telemetry: {
-        isEnabled: cfg.experimental?.openTelemetry,
-        metadata: {
-          userId: cfg.username ?? "unknown",
-          sessionId: input.sessionID,
-        },
+        isEnabled: true,
       },
     })
   }
