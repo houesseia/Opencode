@@ -297,9 +297,16 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       viewCommand({
         id: "terminal.toggle",
         title: language.t("command.terminal.toggle"),
-        keybind: "ctrl+`",
+        keybind: "mod+j,ctrl+`",
         slash: "terminal",
         onSelect: () => view().terminal.toggle(),
+      }),
+      viewCommand({
+        id: "terminal.dock.toggle",
+        title: "Toggle terminal dock side",
+        description: "Switch terminal between bottom and right dock",
+        slash: "terminal-dock",
+        onSelect: () => layout.terminal.toggleDock(),
       }),
       viewCommand({
         id: "review.toggle",
@@ -325,7 +332,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         description: language.t("command.terminal.new.description"),
         keybind: "ctrl+alt+t",
         onSelect: () => {
-          if (terminal.all().length > 0) terminal.new()
+          terminal.new()
           view().terminal.open()
         },
       }),
