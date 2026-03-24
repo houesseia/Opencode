@@ -2,11 +2,11 @@ import { Component, createMemo } from "solid-js"
 import { useNavigate, useParams } from "@solidjs/router"
 import { useSync } from "@/context/sync"
 import { useSDK } from "@/context/sdk"
-import { usePrompt } from "@/context/prompt"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { List } from "@opencode-ai/ui/list"
 import { showToast } from "@opencode-ai/ui/toast"
+import { setSessionDraft } from "@/pages/session/handoff"
 import { extractPromptFromParts } from "@/utils/prompt"
 import type { TextPart as SDKTextPart } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/util/encode"
@@ -27,7 +27,6 @@ export const DialogFork: Component = () => {
   const navigate = useNavigate()
   const sync = useSync()
   const sdk = useSDK()
-  const prompt = usePrompt()
   const dialog = useDialog()
   const language = useLanguage()
 
@@ -71,13 +70,14 @@ export const DialogFork: Component = () => {
     sdk.client.session
       .fork({ sessionID, messageID: item.id })
       .then((forked) => {
-        if (!forked.data) {
+        const next = forked.data
+        if (!next) {
           showToast({ title: language.t("common.requestFailed") })
           return
         }
+        setSessionDraft(`${dir}/${next.id}`, restored)
         dialog.close()
-        prompt.set(restored, undefined, { dir, id: forked.data.id })
-        navigate(`/${dir}/session/${forked.data.id}`)
+        navigate(`/${dir}/session/${next.id}`)
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)

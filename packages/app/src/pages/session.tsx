@@ -42,6 +42,7 @@ import { useTerminal } from "@/context/terminal"
 import { type FollowupDraft, sendFollowupDraft } from "@/components/prompt-input/submit"
 import { createSessionComposerState, SessionComposerRegion } from "@/pages/session/composer"
 import { createOpenReviewFile, createSessionTabs, createSizing, focusTerminalById } from "@/pages/session/helpers"
+import { setSessionDraft } from "@/pages/session/handoff"
 import { MessageTimeline } from "@/pages/session/message-timeline"
 import { type DiffStyle, SessionReviewTab, type SessionReviewTabProps } from "@/pages/session/review-tab"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -1330,6 +1331,12 @@ export default function Page() {
     return `[${language.t("common.attachment")}]`
   }
 
+  const handoffFork = (next: Exclude<ReturnType<typeof info>, undefined>, value: ReturnType<typeof draft>) => {
+    const slug = base64Encode(sdk.directory)
+    setSessionDraft(`${slug}/${next.id}`, value)
+    navigate(`/${slug}/session/${next.id}`)
+  }
+
   const fail = (err: unknown) => {
     showToast({
       variant: "error",
@@ -1549,7 +1556,6 @@ export default function Page() {
 
   const fork = (input: { sessionID: string; messageID: string }) => {
     const value = draft(input.messageID)
-    const dir = base64Encode(sdk.directory)
     return sdk.client.session
       .fork(input)
       .then((result) => {
@@ -1561,8 +1567,7 @@ export default function Page() {
           })
           return
         }
-        prompt.set(value, undefined, { dir, id: next.id })
-        navigate(`/${dir}/session/${next.id}`)
+        handoffFork(next, value)
       })
       .catch(fail)
   }

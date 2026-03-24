@@ -1,4 +1,5 @@
 import type { SelectedLineRange } from "@/context/file"
+import type { Prompt } from "@/context/prompt"
 
 type HandoffSession = {
   prompt: string
@@ -9,6 +10,7 @@ const MAX = 40
 
 const store = {
   session: new Map<string, HandoffSession>(),
+  draft: new Map<string, Prompt>(),
   terminal: new Map<string, string[]>(),
 }
 
@@ -28,6 +30,18 @@ export const setSessionHandoff = (key: string, patch: Partial<HandoffSession>) =
 }
 
 export const getSessionHandoff = (key: string) => store.session.get(key)
+
+export const setSessionDraft = (key: string, value: Prompt) => {
+  touch(store.draft, key, value)
+}
+
+export const takeSessionDraft = (key: string) => {
+  const draft = store.draft.get(key)
+  if (!draft) return
+
+  store.draft.delete(key)
+  return draft
+}
 
 export const setTerminalHandoff = (key: string, value: string[]) => {
   touch(store.terminal, key, value)
