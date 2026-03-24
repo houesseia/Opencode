@@ -2,6 +2,7 @@ import z from "zod"
 import { text } from "node:stream/consumers"
 import { Tool } from "./tool"
 import { Filesystem } from "../util/filesystem"
+import { Locale } from "../util/locale"
 import { Ripgrep } from "../file/ripgrep"
 import { Process } from "../util/process"
 
@@ -116,7 +117,9 @@ export const GrepTool = Tool.define("grep", {
     }
 
     const totalMatches = matches.length
-    const outputLines = [`Found ${totalMatches} matches${truncated ? ` (showing first ${limit})` : ""}`]
+    const outputLines = [
+      `Found ${Locale.pluralize(totalMatches, "{} match", "{} matches")}${truncated ? ` (showing first ${limit})` : ""}`,
+    ]
 
     let currentFile = ""
     for (const match of finalMatches) {
