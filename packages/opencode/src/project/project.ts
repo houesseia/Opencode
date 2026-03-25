@@ -203,13 +203,11 @@ export namespace Project {
               vcs: fakeVcs,
             }
           }
-          const worktree = (() => {
-            const common = resolveGitPath(sandbox, commonDir.text.trim())
-            return common === sandbox ? sandbox : pathSvc.dirname(common)
-          })()
+          const common = resolveGitPath(sandbox, commonDir.text.trim())
+          const worktree = common === sandbox ? sandbox : pathSvc.dirname(common)
 
           if (id == null) {
-            id = yield* readCachedProjectId(pathSvc.join(worktree, ".git"))
+            id = yield* readCachedProjectId(common)
           }
 
           if (!id) {
@@ -222,7 +220,7 @@ export namespace Project {
 
             id = roots[0] ? ProjectID.make(roots[0]) : undefined
             if (id) {
-              yield* fs.writeFileString(pathSvc.join(worktree, ".git", "opencode"), id).pipe(Effect.ignore)
+              yield* fs.writeFileString(pathSvc.join(common, "opencode"), id).pipe(Effect.ignore)
             }
           }
 
