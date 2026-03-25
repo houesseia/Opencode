@@ -19,6 +19,7 @@ import { dict as no } from "@/i18n/no"
 import { dict as br } from "@/i18n/br"
 import { dict as th } from "@/i18n/th"
 import { dict as bs } from "@/i18n/bs"
+import { dict as ca } from "@/i18n/ca"
 import { dict as tr } from "@/i18n/tr"
 import { dict as uiEn } from "@opencode-ai/ui/i18n/en"
 import { dict as uiZh } from "@opencode-ai/ui/i18n/zh"
@@ -36,6 +37,7 @@ import { dict as uiNo } from "@opencode-ai/ui/i18n/no"
 import { dict as uiBr } from "@opencode-ai/ui/i18n/br"
 import { dict as uiTh } from "@opencode-ai/ui/i18n/th"
 import { dict as uiBs } from "@opencode-ai/ui/i18n/bs"
+import { dict as uiCa } from "@opencode-ai/ui/i18n/ca"
 import { dict as uiTr } from "@opencode-ai/ui/i18n/tr"
 
 export type Locale =
@@ -55,6 +57,7 @@ export type Locale =
   | "br"
   | "th"
   | "bs"
+  | "ca"
   | "tr"
 
 type RawDictionary = typeof en & typeof uiEn
@@ -77,6 +80,7 @@ const LOCALES: readonly Locale[] = [
   "pl",
   "ru",
   "bs",
+  "ca",
   "ar",
   "no",
   "br",
@@ -101,6 +105,7 @@ const INTL: Record<Locale, string> = {
   br: "pt-BR",
   th: "th",
   bs: "bs",
+  ca: "ca",
   tr: "tr",
 }
 
@@ -121,6 +126,7 @@ const LABEL_KEY: Record<Locale, keyof Dictionary> = {
   br: "language.br",
   th: "language.th",
   bs: "language.bs",
+  ca: "language.ca",
   tr: "language.tr",
 }
 
@@ -142,6 +148,7 @@ const DICT: Record<Locale, Dictionary> = {
   br: { ...base, ...i18n.flatten({ ...br, ...uiBr }) },
   th: { ...base, ...i18n.flatten({ ...th, ...uiTh }) },
   bs: { ...base, ...i18n.flatten({ ...bs, ...uiBs }) },
+  ca: { ...base, ...i18n.flatten({ ...ca, ...uiCa }) },
   tr: { ...base, ...i18n.flatten({ ...tr, ...uiTr }) },
 }
 
@@ -165,6 +172,7 @@ const localeMatchers: Array<{ locale: Locale; match: (language: string) => boole
   { locale: "br", match: (language) => language.startsWith("pt") },
   { locale: "th", match: (language) => language.startsWith("th") },
   { locale: "bs", match: (language) => language.startsWith("bs") },
+  { locale: "ca", match: (language) => language.startsWith("ca") },
   { locale: "tr", match: (language) => language.startsWith("tr") },
 ]
 
@@ -185,6 +193,7 @@ const PARITY_CHECK: Record<Exclude<Locale, "en">, Record<ParityKey, string>> = {
   br,
   th,
   bs,
+  ca,
   tr,
 }
 void PARITY_CHECK

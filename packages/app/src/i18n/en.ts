@@ -413,6 +413,7 @@ export const dict = {
   "language.br": "Português (Brasil)",
   "language.bs": "Bosanski",
   "language.th": "ไทย",
+  "language.ca": "Català",
   "language.tr": "Türkçe",
 
   "toast.language.title": "Language",
