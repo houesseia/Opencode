@@ -1,16 +1,19 @@
 import { createStore, produce } from "solid-js/store"
 import { batch, createEffect, createMemo, onCleanup, onMount, type Accessor } from "solid-js"
 import { createSimpleContext } from "@opencode-ai/ui/context"
+import { showToast } from "@opencode-ai/ui/toast"
 import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useServer } from "./server"
 import { usePlatform } from "./platform"
+import { useLanguage } from "./language"
 import { Project } from "@opencode-ai/sdk/v2"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
 import { decode64 } from "@/utils/base64"
 import { same } from "@/utils/same"
 import { createScrollPersistence, type SessionScroll } from "./layout-scroll"
 import { createPathHelpers } from "./file/path"
+import { workspaceKey } from "@/pages/layout/helpers"
 
 const AVATAR_COLOR_KEYS = ["pink", "mint", "orange", "purple", "cyan", "lime"] as const
 const DEFAULT_PANEL_WIDTH = 344
@@ -137,6 +140,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     const globalSync = useGlobalSync()
     const server = useServer()
     const platform = usePlatform()
+    const language = useLanguage()
 
     const isRecord = (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value)
@@ -457,28 +461,20 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       return directory
     }
 
-    createEffect(() => {
-      const projects = server.projects.list()
-      const seen = new Set(projects.map((project) => project.worktree))
+    const [optimistic, setOptimistic] = createStore<{ order: string[] | null }>({ order: null })
 
-      batch(() => {
-        for (const project of projects) {
-          const root = rootFor(project.worktree)
-          if (root === project.worktree) continue
-
-          server.projects.close(project.worktree)
-
-          if (!seen.has(root)) {
-            server.projects.open(root)
-            seen.add(root)
-          }
-
-          if (project.expanded) server.projects.expand(root)
-        }
-      })
+    const sidebarWorktrees = createMemo(() => {
+      if (optimistic.order) return optimistic.order
+      return globalSync.data.sidebar.map((x) => x.worktree)
     })
 
-    const enriched = createMemo(() => server.projects.list().map(enrich))
+    const enriched = createMemo(() =>
+      sidebarWorktrees().map((worktree) => {
+        const key = workspaceKey(worktree)
+        const local = server.projects.list().find((x) => workspaceKey(x.worktree) === key)
+        return enrich({ worktree, expanded: local?.expanded ?? true })
+      }),
+    )
     const list = createMemo(() => {
       const projects = enriched()
       return projects.map((project) => {
@@ -543,12 +539,40 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
       }
     })
 
-    onMount(() => {
-      Promise.all(
-        server.projects.list().map((project) => {
-          return globalSync.project.loadSessions(project.worktree)
-        }),
-      )
+    let migrated = false
+    createEffect(() => {
+      if (!globalSync.ready) return
+      if (globalSync.data.sidebar_status !== "ready") return
+      if (migrated) return
+      migrated = true
+
+      const key = `sidebar.migrated.${server.key}`
+      if (localStorage.getItem(key)) {
+        for (const item of globalSync.data.sidebar) globalSync.project.loadSessions(item.worktree)
+        return
+      }
+
+      if (globalSync.data.sidebar.length > 0) {
+        localStorage.setItem(key, "1")
+        for (const item of globalSync.data.sidebar) globalSync.project.loadSessions(item.worktree)
+        return
+      }
+
+      const legacy = server.projects.list()
+      if (legacy.length === 0) {
+        localStorage.setItem(key, "1")
+        return
+      }
+
+      const worktrees = [...new Set(legacy.map((p) => rootFor(p.worktree)))]
+      void globalSdk.client.project.sidebar
+        .reorder({ worktrees })
+        .then((res) => {
+          localStorage.setItem(key, "1")
+          if (res.data) globalSync.set("sidebar", res.data)
+          for (const w of worktrees) globalSync.project.loadSessions(w)
+        })
+        .catch(() => {})
     })
 
     return {
@@ -567,12 +591,22 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
         list,
         open(directory: string) {
           const root = rootFor(directory)
-          if (server.projects.list().find((x) => x.worktree === root)) return
+          if (globalSync.data.sidebar.find((x) => x.worktree === root)) return
           globalSync.project.loadSessions(root)
           server.projects.open(root)
+          void globalSdk.client.project.sidebar.open({ worktree: root }).then((res) => {
+            if (res.data) globalSync.set("sidebar", res.data)
+          }).catch(() => {
+            showToast({ variant: "error", title: language.t("common.requestFailed") })
+          })
         },
         close(directory: string) {
           server.projects.close(directory)
+          void globalSdk.client.project.sidebar.close({ worktree: directory }).then((res) => {
+            if (res.data) globalSync.set("sidebar", res.data)
+          }).catch(() => {
+            showToast({ variant: "error", title: language.t("common.requestFailed") })
+          })
         },
         expand(directory: string) {
           server.projects.expand(directory)
@@ -581,7 +615,24 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           server.projects.collapse(directory)
         },
         move(directory: string, toIndex: number) {
-          server.projects.move(directory, toIndex)
+          const current = sidebarWorktrees()
+          const fromIndex = current.indexOf(directory)
+          if (fromIndex === -1 || fromIndex === toIndex) return
+          const next = [...current]
+          const [item] = next.splice(fromIndex, 1)
+          next.splice(toIndex, 0, item)
+          setOptimistic("order", next)
+        },
+        commitOrder() {
+          const order = optimistic.order
+          if (!order) return
+          void globalSdk.client.project.sidebar.reorder({ worktrees: order }).then((res) => {
+            setOptimistic("order", null)
+            if (res.data) globalSync.set("sidebar", res.data)
+          }).catch(() => {
+            setOptimistic("order", null)
+            showToast({ variant: "error", title: language.t("common.requestFailed") })
+          })
         },
       },
       sidebar: {

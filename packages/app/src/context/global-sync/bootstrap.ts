@@ -7,6 +7,7 @@ import type {
   ProviderAuthResponse,
   ProviderListResponse,
   QuestionRequest,
+  SidebarItem,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -20,8 +21,10 @@ import { formatServerError } from "@/utils/server-errors"
 
 type GlobalStore = {
   ready: boolean
+  sidebar_status: "idle" | "loading" | "ready" | "error"
   path: Path
   project: Project[]
+  sidebar: SidebarItem[]
   session_todo: {
     [sessionID: string]: Todo[]
   }
@@ -50,9 +53,17 @@ export async function bootstrapGlobal(input: {
       title: input.connectErrorTitle,
       description: input.connectErrorDescription,
     })
+    input.setGlobalStore("sidebar_status", "error")
     input.setGlobalStore("ready", true)
     return
   }
+
+  const sidebar = retry(() =>
+    input.globalSDK.project.sidebar.list().then((x) => {
+      input.setGlobalStore("sidebar", x.data ?? [])
+      input.setGlobalStore("sidebar_status", "ready")
+    }),
+  )
 
   const tasks = [
     retry(() =>
@@ -85,11 +96,14 @@ export async function bootstrapGlobal(input: {
         input.setGlobalStore("provider_auth", x.data ?? {})
       }),
     ),
+    sidebar,
   ]
 
   const results = await Promise.allSettled(tasks)
   const errors = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason)
   if (errors.length) {
+    const sidebarFailed = results[tasks.indexOf(sidebar)]?.status === "rejected"
+    if (sidebarFailed) input.setGlobalStore("sidebar_status", "error")
     const message = formatServerError(errors[0], input.translate)
     const more = errors.length > 1 ? input.formatMoreCount(errors.length - 1) : ""
     showToast({

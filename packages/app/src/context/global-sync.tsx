@@ -5,6 +5,7 @@ import type {
   Project,
   ProviderAuthResponse,
   ProviderListResponse,
+  SidebarItem,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -39,9 +40,11 @@ import { formatServerError } from "@/utils/server-errors"
 
 type GlobalStore = {
   ready: boolean
+  sidebar_status: "idle" | "loading" | "ready" | "error"
   error?: InitError
   path: Path
   project: Project[]
+  sidebar: SidebarItem[]
   session_todo: {
     [sessionID: string]: Todo[]
   }
@@ -69,8 +72,10 @@ function createGlobalSync() {
 
   const [globalStore, setGlobalStore] = createStore<GlobalStore>({
     ready: false,
+    sidebar_status: "idle",
     path: { state: "", config: "", worktree: "", directory: "", home: "" },
     project: projectCache.value,
+    sidebar: [],
     session_todo: {},
     provider: { all: [], connected: [], default: {} },
     provider_auth: {},
@@ -285,6 +290,7 @@ function createGlobalSync() {
         project: globalStore.project,
         refresh: queue.refresh,
         setGlobalProject: setProjects,
+        setSidebar: (items) => set("sidebar", items),
       })
       if (event.type === "server.connected" || event.type === "global.disposed") {
         for (const directory of Object.keys(children.children)) {
@@ -325,6 +331,7 @@ function createGlobalSync() {
   })
 
   async function bootstrap() {
+    setGlobalStore("sidebar_status", "loading")
     await bootstrapGlobal({
       globalSDK: globalSDK.client,
       connectErrorTitle: language.t("dialog.server.add.error"),

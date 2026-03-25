@@ -64,7 +64,6 @@ import { useCommand, type CommandOption } from "@/context/command"
 import { ConstrainDragXAxis, getDraggableId } from "@/utils/solid-dnd"
 import { DialogSelectDirectory } from "@/components/dialog-select-directory"
 import { DialogEditProject } from "@/components/dialog-edit-project"
-import { DebugBar } from "@/components/debug-bar"
 import { Titlebar } from "@/components/titlebar"
 import { useServer } from "@/context/server"
 import { useLanguage, type Locale } from "@/context/language"
@@ -1850,6 +1849,8 @@ export default function Layout(props: ParentProps) {
 
   function handleDragEnd() {
     setStore("activeProject", undefined)
+    // Commit the final reorder to the server after drag completes
+    layout.projects.commitOrder()
   }
 
   function workspaceIds(project: LocalProject | undefined) {
@@ -2501,7 +2502,6 @@ export default function Layout(props: ParentProps) {
             </div>
           </div>
         </div>
-        {import.meta.env.DEV && <DebugBar />}
       </div>
       <Toast.Region />
     </div>
