@@ -9,7 +9,7 @@ import { useTheme, type ColorScheme } from "@opencode-ai/ui/theme"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
-import { useSettings, monoFontFamily } from "@/context/settings"
+import { type AssistantCopyFormat, useSettings, monoFontFamily } from "@/context/settings"
 import { playSound, SOUND_OPTIONS } from "@/utils/sound"
 import { Link } from "./link"
 import { SettingsList } from "./settings-list"
@@ -125,6 +125,12 @@ export const SettingsGeneral: Component = () => {
       label: language.label(locale),
     })),
   )
+
+  const assistantCopyOptions = createMemo((): { value: AssistantCopyFormat; label: string }[] => [
+    { value: "plain", label: language.t("settings.general.row.assistantCopyFormat.option.plain") },
+    { value: "rich", label: language.t("settings.general.row.assistantCopyFormat.option.rich") },
+    { value: "ask", label: language.t("settings.general.row.assistantCopyFormat.option.ask") },
+  ])
 
   const fontOptions = [
     { value: "ibm-plex-mono", label: "font.option.ibmPlexMono" },
@@ -338,6 +344,70 @@ export const SettingsGeneral: Component = () => {
     </div>
   )
 
+  const FeedSection = () => (
+    <div class="flex flex-col gap-1">
+      <h3 class="text-14-medium text-text-strong pb-2">{language.t("settings.general.section.feed")}</h3>
+
+      <SettingsList>
+        <Show when={platform.platform === "desktop"}>
+          <SettingsRow
+            title={language.t("settings.general.row.assistantCopyFormat.title")}
+            description={language.t("settings.general.row.assistantCopyFormat.description")}
+          >
+            <Select
+              data-action="settings-feed-assistant-copy-format"
+              options={assistantCopyOptions()}
+              current={assistantCopyOptions().find((option) => option.value === settings.general.assistantCopyFormat())}
+              value={(option) => option.value}
+              label={(option) => option.label}
+              onSelect={(option) => option && settings.general.setAssistantCopyFormat(option.value)}
+              variant="secondary"
+              size="small"
+              triggerVariant="settings"
+              triggerStyle={{ "min-width": "180px" }}
+            />
+          </SettingsRow>
+        </Show>
+
+        <SettingsRow
+          title={language.t("settings.general.row.reasoningSummaries.title")}
+          description={language.t("settings.general.row.reasoningSummaries.description")}
+        >
+          <div data-action="settings-feed-reasoning-summaries">
+            <Switch
+              checked={settings.general.showReasoningSummaries()}
+              onChange={(checked) => settings.general.setShowReasoningSummaries(checked)}
+            />
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          title={language.t("settings.general.row.shellToolPartsExpanded.title")}
+          description={language.t("settings.general.row.shellToolPartsExpanded.description")}
+        >
+          <div data-action="settings-feed-shell-tool-parts-expanded">
+            <Switch
+              checked={settings.general.shellToolPartsExpanded()}
+              onChange={(checked) => settings.general.setShellToolPartsExpanded(checked)}
+            />
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          title={language.t("settings.general.row.editToolPartsExpanded.title")}
+          description={language.t("settings.general.row.editToolPartsExpanded.description")}
+        >
+          <div data-action="settings-feed-edit-tool-parts-expanded">
+            <Switch
+              checked={settings.general.editToolPartsExpanded()}
+              onChange={(checked) => settings.general.setEditToolPartsExpanded(checked)}
+            />
+          </div>
+        </SettingsRow>
+      </SettingsList>
+    </div>
+  )
+
   const NotificationsSection = () => (
     <div class="flex flex-col gap-1">
       <h3 class="text-14-medium text-text-strong pb-2">{language.t("settings.general.section.notifications")}</h3>
@@ -489,6 +559,8 @@ export const SettingsGeneral: Component = () => {
 
       <div class="flex flex-col gap-8 w-full">
         <GeneralSection />
+
+        <FeedSection />
 
         <AppearanceSection />
 

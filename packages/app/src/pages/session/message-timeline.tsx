@@ -226,10 +226,13 @@ export function MessageTimeline(props: {
   const sdk = useSDK()
   const sync = useSync()
   const settings = useSettings()
+  const platform = usePlatform()
   const dialog = useDialog()
   const language = useLanguage()
+  const assistantCopyMode = createMemo(() =>
+    platform.platform === "desktop" ? settings.general.assistantCopyFormat() : "plain",
+  )
   const { params, sessionKey } = useSessionKey()
-  const platform = usePlatform()
 
   const rendered = createMemo(() => props.renderedUserMessages.map((message) => message.id))
   const sessionID = createMemo(() => params.id)
@@ -992,6 +995,7 @@ export function MessageTimeline(props: {
                         active={active()}
                         status={active() ? sessionStatus() : undefined}
                         showReasoningSummaries={settings.general.showReasoningSummaries()}
+                        assistantCopyMode={assistantCopyMode()}
                         shellToolDefaultOpen={settings.general.shellToolPartsExpanded()}
                         editToolDefaultOpen={settings.general.editToolPartsExpanded()}
                         classes={{

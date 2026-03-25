@@ -20,6 +20,7 @@ import { SessionRetry } from "./session-retry"
 import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
+import { MarkdownCopyMode } from "./markdown-copy"
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
@@ -145,9 +146,11 @@ export function SessionTurn(
     messages?: MessageType[]
     actions?: UserActions
     showReasoningSummaries?: boolean
+    assistantCopyMode?: MarkdownCopyMode
     shellToolDefaultOpen?: boolean
     editToolDefaultOpen?: boolean
     active?: boolean
+    queued?: boolean
     status?: SessionStatus
     onUserInteracted?: () => void
     classes?: {
@@ -194,7 +197,7 @@ export function SessionTurn(
   })
 
   const pending = createMemo(() => {
-    if (typeof props.active === "boolean") return
+    if (typeof props.active === "boolean" && typeof props.queued === "boolean") return
     const messages = allMessages() ?? emptyMessages
     return messages.findLast(
       (item): item is AssistantMessage => item.role === "assistant" && typeof item.time.completed !== "number",
@@ -217,6 +220,16 @@ export function SessionTurn(
     const parent = pendingUser()
     if (!msg || !parent) return false
     return parent.id === msg.id
+  })
+
+  const queued = createMemo(() => {
+    if (typeof props.queued === "boolean") return props.queued
+    const id = message()?.id
+    if (!id) return false
+    if (!pendingUser()) return false
+    const item = pending()
+    if (!item) return false
+    return id > item.id
   })
 
   const parts = createMemo(() => {
@@ -365,6 +378,7 @@ export function SessionTurn(
   const reasoningHeading = createMemo(() => assistantDerived().reason)
   const showThinking = createMemo(() => {
     if (!working() || !!error()) return false
+    if (queued()) return false
     if (status().type === "retry") return false
     if (showReasoningSummaries()) return assistantVisible() === 0
     return true
@@ -405,6 +419,7 @@ export function SessionTurn(
                   <AssistantParts
                     messages={assistantMessages()}
                     showAssistantCopyPartID={assistantCopyPartID()}
+                    assistantCopyMode={props.assistantCopyMode}
                     turnDurationMs={turnDurationMs()}
                     working={working()}
                     showReasoningSummaries={showReasoningSummaries()}
@@ -486,7 +501,7 @@ export function SessionTurn(
                                           <span data-slot="session-turn-diff-path">
                                             <Show when={diff.file.includes("/")}>
                                               <span data-slot="session-turn-diff-directory">
-                                                {`\u202A${getDirectory(diff.file)}\u202C`}
+                                                {`‪${getDirectory(diff.file)}‬`}
                                               </span>
                                             </Show>
                                             <span data-slot="session-turn-diff-filename">{getFilename(diff.file)}</span>

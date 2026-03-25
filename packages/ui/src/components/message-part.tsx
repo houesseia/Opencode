@@ -49,11 +49,14 @@ import { getDirectory as _getDirectory, getFilename } from "@opencode-ai/util/pa
 import { checksum } from "@opencode-ai/util/encode"
 import { Tooltip } from "./tooltip"
 import { IconButton } from "./icon-button"
+import { DropdownMenu } from "./dropdown-menu"
 import { TextShimmer } from "./text-shimmer"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
 import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
+import type { MarkdownCopyMode } from "./markdown-copy"
+import { TextPartCopyControl } from "./text-part-copy-control"
 import { attached, inline, kind } from "./message-file"
 
 function ShellSubmessage(props: { text: string; animate?: boolean }) {
@@ -133,6 +136,7 @@ export interface MessageProps {
   parts: PartType[]
   actions?: UserActions
   showAssistantCopyPartID?: string | null
+  assistantCopyMode?: MarkdownCopyMode
   showReasoningSummaries?: boolean
 }
 
@@ -149,6 +153,7 @@ export interface MessagePartProps {
   hideDetails?: boolean
   defaultOpen?: boolean
   showAssistantCopyPartID?: string | null
+  assistantCopyMode?: MarkdownCopyMode
   turnDurationMs?: number
 }
 
@@ -484,6 +489,7 @@ function partDefaultOpen(part: PartType, shell = false, edit = false) {
 export function AssistantParts(props: {
   messages: AssistantMessage[]
   showAssistantCopyPartID?: string | null
+  assistantCopyMode?: MarkdownCopyMode
   turnDurationMs?: number
   working?: boolean
   showReasoningSummaries?: boolean
@@ -562,16 +568,15 @@ export function AssistantParts(props: {
                 })
 
                 return (
-                  <Show when={message()}>
-                    <Show when={item()}>
-                      <Part
-                        part={item()!}
-                        message={message()!}
-                        showAssistantCopyPartID={props.showAssistantCopyPartID}
-                        turnDurationMs={props.turnDurationMs}
-                        defaultOpen={partDefaultOpen(item()!, props.shellToolDefaultOpen, props.editToolDefaultOpen)}
-                      />
-                    </Show>
+                  <Show when={message() && item()}>
+                    <Part
+                      part={item()!}
+                      message={message()!}
+                      showAssistantCopyPartID={props.showAssistantCopyPartID}
+                      assistantCopyMode={props.assistantCopyMode}
+                      turnDurationMs={props.turnDurationMs}
+                      defaultOpen={partDefaultOpen(item()!, props.shellToolDefaultOpen, props.editToolDefaultOpen)}
+                    />
                   </Show>
                 )
               })()}
@@ -701,6 +706,7 @@ export function Message(props: MessageProps) {
             message={assistantMessage() as AssistantMessage}
             parts={props.parts}
             showAssistantCopyPartID={props.showAssistantCopyPartID}
+            assistantCopyMode={props.assistantCopyMode}
             showReasoningSummaries={props.showReasoningSummaries}
           />
         )}
@@ -713,6 +719,7 @@ export function AssistantMessageDisplay(props: {
   message: AssistantMessage
   parts: PartType[]
   showAssistantCopyPartID?: string | null
+  assistantCopyMode?: MarkdownCopyMode
   showReasoningSummaries?: boolean
 }) {
   const emptyTools: ToolPart[] = []
@@ -773,6 +780,7 @@ export function AssistantMessageDisplay(props: {
                       part={item()!}
                       message={props.message}
                       showAssistantCopyPartID={props.showAssistantCopyPartID}
+                      assistantCopyMode={props.assistantCopyMode}
                     />
                   </Show>
                 )
@@ -1128,6 +1136,7 @@ export function Part(props: MessagePartProps) {
         hideDetails={props.hideDetails}
         defaultOpen={props.defaultOpen}
         showAssistantCopyPartID={props.showAssistantCopyPartID}
+        assistantCopyMode={props.assistantCopyMode}
         turnDurationMs={props.turnDurationMs}
       />
     </Show>
@@ -1369,44 +1378,23 @@ PART_MAPPING["text"] = function TextPartDisplay(props) {
     if (typeof props.showAssistantCopyPartID === "string") return props.showAssistantCopyPartID === part().id
     return isLastTextPart()
   })
-  const [copied, setCopied] = createSignal(false)
-
-  const handleCopy = async () => {
-    const content = displayText()
-    if (!content) return
-    await navigator.clipboard.writeText(content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const copyMode = createMemo<MarkdownCopyMode>(() => props.assistantCopyMode ?? "plain")
+  let root: HTMLDivElement | undefined
 
   return (
     <Show when={throttledText()}>
-      <div data-component="text-part">
+      <div data-component="text-part" ref={root}>
         <div data-slot="text-part-body">
           <Markdown text={throttledText()} cacheKey={part().id} />
         </div>
         <Show when={showCopy()}>
-          <div data-slot="text-part-copy-wrapper" data-interrupted={interrupted() ? "" : undefined}>
-            <Tooltip
-              value={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-              placement="top"
-              gutter={4}
-            >
-              <IconButton
-                icon={copied() ? "check" : "copy"}
-                size="normal"
-                variant="ghost"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={handleCopy}
-                aria-label={copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-              />
-            </Tooltip>
-            <Show when={meta()}>
-              <span data-slot="text-part-meta" class="text-12-regular text-text-weak cursor-default">
-                {meta()}
-              </span>
-            </Show>
-          </div>
+          <TextPartCopyControl
+            root={root}
+            displayText={displayText}
+            interrupted={interrupted()}
+            copyMode={copyMode()}
+            meta={meta()}
+          />
         </Show>
       </div>
     </Show>
