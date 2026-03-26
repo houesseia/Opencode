@@ -15,6 +15,7 @@ import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
 import { normalizeServerUrl, ServerConnection, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
+import { pluginSpec } from "@/utils/plugin-spec"
 import { useCheckServerHealth, type ServerHealth } from "@/utils/server-health"
 
 const pollMs = 10_000
@@ -188,6 +189,7 @@ export function StatusPopover() {
   const lspItems = createMemo(() => sync.data.lsp ?? [])
   const lspCount = createMemo(() => lspItems().length)
   const plugins = createMemo(() => sync.data.config.plugin ?? [])
+  const pluginItems = createMemo(() => plugins().map((item) => pluginSpec(item)).toSorted((a, b) => a.name.localeCompare(b.name)))
   const pluginCount = createMemo(() => plugins().length)
   const pluginEmpty = createMemo(() => pluginEmptyMessage(language.t("dialog.plugins.empty"), "opencode.json"))
   const overallHealthy = createMemo(() => {
@@ -415,11 +417,21 @@ export function StatusPopover() {
                   when={plugins().length > 0}
                   fallback={<div class="text-14-regular text-text-base text-center my-auto">{pluginEmpty()}</div>}
                 >
-                  <For each={plugins()}>
+                  <For each={pluginItems()}>
                     {(plugin) => (
-                      <div class="flex items-center gap-2 w-full px-2 py-1">
-                        <div class="size-1.5 rounded-full shrink-0 bg-icon-success-base" />
-                        <span class="text-14-regular text-text-base truncate">{plugin}</span>
+                      <div class="flex flex-col gap-0.5 w-full px-2 py-1">
+                        <div class="flex items-center gap-2 w-full">
+                          <div class="size-1.5 rounded-full shrink-0 bg-icon-success-base" />
+                          <span class="text-14-regular text-text-base truncate">{plugin.name}</span>
+                          <Show when={plugin.version}>
+                            <span class="text-12-regular text-text-weak shrink-0">@{plugin.version}</span>
+                          </Show>
+                        </div>
+                        <Show when={plugin.raw}>
+                          <span class="text-12-regular text-text-weak truncate pl-3.5" title={plugin.raw}>
+                            {plugin.raw}
+                          </span>
+                        </Show>
                       </div>
                     )}
                   </For>
