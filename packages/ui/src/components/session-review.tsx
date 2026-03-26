@@ -150,8 +150,9 @@ export const SessionReview = (props: SessionReviewProps) => {
   const opened = () => store.opened
 
   const open = () => props.open ?? store.open
-  const files = createMemo(() => props.diffs.map((diff) => diff.file))
-  const diffs = createMemo(() => new Map(props.diffs.map((diff) => [diff.file, diff] as const)))
+  const safeDiffs = createMemo<ReviewDiff[]>(() => (Array.isArray(props.diffs) ? props.diffs : []))
+  const files = createMemo(() => safeDiffs().map((diff) => diff.file))
+  const diffs = createMemo(() => new Map(safeDiffs().map((diff) => [diff.file, diff] as const)))
   const diffStyle = () => props.diffStyle ?? (props.split ? "split" : "unified")
   const hasDiffs = () => files().length > 0
 
