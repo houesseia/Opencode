@@ -129,6 +129,31 @@ export namespace MCP {
     return typeof entry === "object" && entry !== null && "type" in entry
   }
 
+  function callToolErrorText(result: unknown): string {
+    const content =
+      result && typeof result === "object" && "content" in result && Array.isArray((result as any).content)
+        ? ((result as any).content as unknown[])
+        : []
+    const lines = content
+      .map((item) => {
+        if (item && typeof item === "object") {
+          if ("text" in item && typeof item.text === "string") return item.text
+          if ("data" in item) {
+            try {
+              return JSON.stringify(item.data)
+            } catch {
+              return String(item.data)
+            }
+          }
+        }
+        return ""
+      })
+      .filter(Boolean)
+
+    const joined = lines.join("\n").trim()
+    return joined || "MCP tool returned isError=true"
+  }
+
   // Convert MCP tool definition to AI SDK Tool type
   function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?: number): Tool {
     const inputSchema = mcpTool.inputSchema
@@ -145,7 +170,7 @@ export namespace MCP {
       description: mcpTool.description ?? "",
       inputSchema: jsonSchema(schema),
       execute: async (args: unknown) => {
-        return client.callTool(
+        const result = await client.callTool(
           {
             name: mcpTool.name,
             arguments: (args || {}) as Record<string, unknown>,
@@ -156,6 +181,10 @@ export namespace MCP {
             timeout,
           },
         )
+        if (result.isError) {
+          throw new Error(callToolErrorText(result))
+        }
+        return result
       },
     })
   }
