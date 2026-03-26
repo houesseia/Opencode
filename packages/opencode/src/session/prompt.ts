@@ -1,6 +1,7 @@
 import path from "path"
 import os from "os"
 import fs from "fs/promises"
+import { StringDecoder } from "string_decoder"
 import z from "zod"
 import { Filesystem } from "../util/filesystem"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -1714,28 +1715,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     })
 
     let output = ""
-
-    proc.stdout?.on("data", (chunk) => {
-      output += chunk.toString()
-      if (part.state.status === "running") {
-        part.state.metadata = {
-          output: output,
-          description: "",
-        }
-        Session.updatePart(part)
+    const stdoutDecoder = new StringDecoder("utf8")
+    const stderrDecoder = new StringDecoder("utf8")
+    const sync = () => {
+      if (part.state.status !== "running") return
+      part.state.metadata = {
+        output,
+        description: "",
       }
-    })
+      Session.updatePart(part)
+    }
+    const append = (text: string) => {
+      if (!text) return
+      output += text
+      sync()
+    }
 
-    proc.stderr?.on("data", (chunk) => {
-      output += chunk.toString()
-      if (part.state.status === "running") {
-        part.state.metadata = {
-          output: output,
-          description: "",
-        }
-        Session.updatePart(part)
-      }
-    })
+    proc.stdout?.on("data", (chunk: Buffer) => append(stdoutDecoder.write(chunk)))
+    proc.stderr?.on("data", (chunk: Buffer) => append(stderrDecoder.write(chunk)))
 
     let aborted = false
     let exited = false
@@ -1761,6 +1758,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         resolve()
       })
     })
+
+    append(stdoutDecoder.end())
+    append(stderrDecoder.end())
 
     if (aborted) {
       output += "\n\n" + ["<metadata>", "User aborted the command", "</metadata>"].join("\n")
