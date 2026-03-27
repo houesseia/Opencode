@@ -190,6 +190,23 @@ export namespace Permission {
         }
         log.info("asking", { id, permission: info.permission, patterns: info.patterns })
 
+        const hook = yield* Effect.tryPromise(() =>
+          import("@/plugin").then(({ Plugin }) =>
+            Plugin.trigger("permission.ask", info, {
+              status: "ask" as "ask" | "deny" | "allow",
+              message: undefined as string | undefined,
+            }),
+          ),
+        ).pipe(
+          Effect.catch((err) => {
+            log.warn("permission.ask hook failed", { error: err })
+            return Effect.succeed({ status: "ask" as const, message: undefined })
+          }),
+        )
+        if (hook.status === "deny")
+          return yield* (hook.message ? new CorrectedError({ feedback: hook.message }) : new RejectedError())
+        if (hook.status === "allow") return
+
         const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
         pending.set(id, { info, deferred })
         yield* bus.publish(Event.Asked, info)
