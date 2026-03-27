@@ -1,4 +1,4 @@
-import type { Project, UserMessage } from "@opencode-ai/sdk/v2"
+import type { FileDiff, Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useMutation } from "@tanstack/solid-query"
 import {
@@ -425,7 +425,12 @@ export default function Page() {
   }
 
   const info = createMemo(() => (params.id ? sync.session.get(params.id) : undefined))
-  const diffs = createMemo(() => (params.id ? (sync.data.session_diff[params.id] ?? []) : []))
+  const diffs = createMemo<FileDiff[]>(() => {
+    const id = params.id
+    if (!id) return []
+    const value = sync.data.session_diff[id]
+    return Array.isArray(value) ? value : []
+  })
   const reviewCount = createMemo(() => Math.max(info()?.summary?.files ?? 0, diffs().length))
   const hasReview = createMemo(() => reviewCount() > 0)
   const reviewTab = createMemo(() => isDesktop())
@@ -560,8 +565,14 @@ export default function Page() {
     return open
   }, desktopReviewOpen())
 
-  const turnDiffs = createMemo(() => lastUserMessage()?.summary?.diffs ?? [])
-  const reviewDiffs = createMemo(() => (store.changes === "session" ? diffs() : turnDiffs()))
+  const turnDiffs = createMemo<FileDiff[]>(() => {
+    const value = lastUserMessage()?.summary?.diffs
+    return Array.isArray(value) ? value : []
+  })
+  const reviewDiffs = createMemo<FileDiff[]>(() => {
+    const value = store.changes === "session" ? diffs() : turnDiffs()
+    return Array.isArray(value) ? value : []
+  })
 
   const newSessionWorktree = createMemo(() => {
     if (store.newSessionWorktree === "create") return "create"

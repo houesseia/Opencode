@@ -519,6 +519,40 @@ export namespace Server {
       .all("/*", async (c) => {
         const embeddedWebUI = await embeddedUIPromise
         const path = c.req.path
+        const appDist = process.env.OPENCODE_APP_DIST
+
+        if (appDist) {
+          const filePath = path === "/" || path === "" ? "/index.html" : path
+          const localFile = Bun.file(appDist + filePath)
+          const exists = await localFile.exists()
+          if (exists) {
+            const content = await localFile.arrayBuffer()
+            const mimeType = (() => {
+              if (filePath.endsWith(".js")) return "text/javascript;charset=UTF-8"
+              if (filePath.endsWith(".css")) return "text/css;charset=UTF-8"
+              if (filePath.endsWith(".html")) return "text/html;charset=UTF-8"
+              if (filePath.endsWith(".svg")) return "image/svg+xml"
+              if (filePath.endsWith(".png")) return "image/png"
+              if (filePath.endsWith(".ico")) return "image/x-icon"
+              if (filePath.endsWith(".json")) return "application/json"
+              if (filePath.endsWith(".woff2")) return "font/woff2"
+              if (filePath.endsWith(".woff")) return "font/woff"
+              if (filePath.endsWith(".aac")) return "audio/aac"
+              return "application/octet-stream"
+            })()
+            const headers: Record<string, string> = {
+              "Content-Type": mimeType,
+              "Content-Security-Policy":
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; media-src 'self' data:; connect-src 'self' data:",
+            }
+            if (filePath === "/index.html") {
+              headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            } else if (filePath.startsWith("/assets/")) {
+              headers["Cache-Control"] = "max-age=31536000, public, immutable"
+            }
+            return new Response(content, { headers })
+          }
+        }
 
         if (embeddedWebUI) {
           const match = embeddedWebUI[path.replace(/^\//, "")] ?? embeddedWebUI["index.html"] ?? null
