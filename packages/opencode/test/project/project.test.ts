@@ -473,6 +473,7 @@ describe("Project.fromDirectory with bare repos", () => {
       const { project } = await Project.fromDirectory(worktreePath)
 
       expect(project.id).not.toBe(ProjectID.global)
+      expect(project.worktree).toBe(barePath)
 
       const correctCache = path.join(barePath, "opencode")
       const wrongCache = path.join(parentDir, ".git", "opencode")

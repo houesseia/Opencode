@@ -204,7 +204,9 @@ export namespace Project {
             }
           }
           const common = resolveGitPath(sandbox, commonDir.text.trim())
-          const worktree = common === sandbox ? sandbox : pathSvc.dirname(common)
+          const commonName = pathSvc.basename(common)
+          const isBareRepo = commonName.endsWith(".git") && commonName !== ".git"
+          const worktree = common === sandbox ? sandbox : isBareRepo ? common : pathSvc.dirname(common)
 
           if (id == null) {
             id = yield* readCachedProjectId(common)
