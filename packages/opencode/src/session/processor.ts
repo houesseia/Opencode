@@ -374,6 +374,27 @@ export namespace SessionProcessor {
                   message: retry,
                   next: Date.now() + delay,
                 })
+                // Clean up pending/running tool parts before retrying so they don't
+                // produce dangling tool_use blocks without tool_result on the next attempt.
+                // The retry will generate new tool call IDs, so old pending/running parts
+                // must be marked as error to maintain valid tool_use/tool_result pairing.
+                const stale = await MessageV2.parts(input.assistantMessage.id)
+                for (const part of stale) {
+                  if (part.type === "tool" && part.state.status !== "completed" && part.state.status !== "error") {
+                    await Session.updatePart({
+                      ...part,
+                      state: {
+                        ...part.state,
+                        status: "error",
+                        error: "Tool execution interrupted before retry",
+                        time: {
+                          start: Date.now(),
+                          end: Date.now(),
+                        },
+                      },
+                    })
+                  }
+                }
                 await SessionRetry.sleep(delay, input.abort).catch(() => {})
                 continue
               }
