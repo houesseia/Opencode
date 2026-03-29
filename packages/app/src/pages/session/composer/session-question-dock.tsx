@@ -1,4 +1,4 @@
-import { For, Show, createMemo, onCleanup, onMount, type Component } from "solid-js"
+import { For, Show, createEffect, createMemo, onCleanup, onMount, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useMutation } from "@tanstack/solid-query"
 import { Button } from "@opencode-ai/ui/button"
@@ -97,6 +97,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
     update()
     window.addEventListener("resize", update)
+    document.addEventListener("keydown", handleKeyDown)
 
     const dock = root?.closest('[data-component="session-prompt-dock"]')
     const scroller = document.querySelector(".scroll-view__viewport")
@@ -106,6 +107,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
 
     onCleanup(() => {
       window.removeEventListener("resize", update)
+      document.removeEventListener("keydown", handleKeyDown)
       observer.disconnect()
       if (raf !== undefined) cancelAnimationFrame(raf)
     })
@@ -119,6 +121,11 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
       custom: store.custom.map((s) => s ?? ""),
       customOn: store.customOn.map((b) => b ?? false),
     })
+  })
+
+  createEffect(() => {
+    store.tab
+    if (!store.editing) focusFirstOption()
   })
 
   const fail = (err: unknown) => {
@@ -228,6 +235,15 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
   const commitCustom = () => {
     setStore("editing", false)
     customUpdate(input())
+    const trimmed = input().trim()
+    if (!trimmed) {
+      setStore("customOn", store.tab, false)
+      setStore("answers", store.tab, [])
+    }
+    requestAnimationFrame(() => {
+      const customIndex = options().length
+      focusOption(customIndex)
+    })
   }
 
   const next = () => {
@@ -254,6 +270,109 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
     if (sending()) return
     setStore("tab", tab)
     setStore("editing", false)
+  }
+
+  const focusOption = (index: number) => {
+    const allOptions = root?.querySelectorAll('[data-slot="question-option"]')
+    if (!allOptions || allOptions.length === 0) return false
+
+    const clamped = Math.max(0, Math.min(index, allOptions.length - 1))
+    const el = allOptions[clamped]
+
+    if (el instanceof HTMLElement) {
+      el.focus()
+      return true
+    }
+    return false
+  }
+
+  const focusFirstOption = () => {
+    let retries = 0
+    const maxRetries = 10
+
+    const tryFocus = () => {
+      const dock = root?.closest('[data-component="session-prompt-dock"]')
+      if (!dock || dock.hasAttribute("hidden")) {
+        if (retries++ < maxRetries) {
+          requestAnimationFrame(tryFocus)
+        }
+        return
+      }
+
+      const opts = root?.querySelectorAll('[data-slot="question-option"]')
+      if (!opts || opts.length === 0) {
+        if (retries++ < maxRetries) {
+          requestAnimationFrame(tryFocus)
+        }
+        return
+      }
+
+      focusOption(0)
+    }
+
+    requestAnimationFrame(tryFocus)
+  }
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (store.sending) return
+
+    const target = e.target as HTMLElement
+
+    if (store.editing && target instanceof HTMLTextAreaElement) return
+
+    const allOptions = root?.querySelectorAll('[data-slot="question-option"]') ?? []
+    const currentIndex = Array.from(allOptions).findIndex((el) => el === document.activeElement)
+
+    if (currentIndex === -1) return
+
+    const customOptionIndex = options().length
+    const totalOptions = customOptionIndex + 1
+
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault()
+        focusOption((currentIndex + 1) % totalOptions)
+        break
+
+      case "ArrowUp":
+        e.preventDefault()
+        focusOption((currentIndex - 1 + totalOptions) % totalOptions)
+        break
+
+      case "ArrowLeft":
+        if (store.tab > 0) {
+          e.preventDefault()
+          back()
+          focusFirstOption()
+        }
+        break
+
+      case "ArrowRight":
+        e.preventDefault()
+        next()
+        focusFirstOption()
+        break
+
+      case "Enter":
+      case " ":
+        e.preventDefault()
+        if (currentIndex === customOptionIndex) {
+          customOpen()
+        } else {
+          selectOption(currentIndex)
+        }
+        break
+
+      case "Home":
+        e.preventDefault()
+        focusOption(0)
+        break
+
+      case "End":
+        e.preventDefault()
+        focusOption(totalOptions - 1)
+        break
+    }
   }
 
   return (
@@ -311,6 +430,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
             const picked = () => store.answers[store.tab]?.includes(opt.label) ?? false
             return (
               <button
+                type="button"
                 data-slot="question-option"
                 data-picked={picked()}
                 role={multi() ? "checkbox" : "radio"}
@@ -344,6 +464,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
           when={store.editing}
           fallback={
             <button
+              type="button"
               data-slot="question-option"
               data-custom="true"
               data-picked={on()}
@@ -369,7 +490,9 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
               </span>
               <span data-slot="question-option-main">
                 <span data-slot="option-label">{language.t("ui.messagePart.option.typeOwnAnswer")}</span>
-                <span data-slot="option-description">{input() || language.t("ui.question.custom.placeholder")}</span>
+                <span data-slot="option-description">
+                  {input().trim() || language.t("ui.question.custom.placeholder")}
+                </span>
               </span>
             </button>
           }
@@ -412,13 +535,13 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
             <span data-slot="question-option-main">
               <span data-slot="option-label">{language.t("ui.messagePart.option.typeOwnAnswer")}</span>
               <textarea
-                ref={(el) =>
+                ref={(el) => {
                   setTimeout(() => {
                     el.focus()
                     el.style.height = "0px"
                     el.style.height = `${el.scrollHeight}px`
                   }, 0)
-                }
+                }}
                 data-slot="question-custom-input"
                 placeholder={language.t("ui.question.custom.placeholder")}
                 value={input()}
@@ -428,6 +551,10 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                   if (e.key === "Escape") {
                     e.preventDefault()
                     setStore("editing", false)
+                    requestAnimationFrame(() => {
+                      const customIndex = options().length
+                      focusOption(customIndex)
+                    })
                     return
                   }
                   if (e.key !== "Enter" || e.shiftKey) return
