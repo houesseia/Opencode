@@ -46,6 +46,7 @@ import { GoogleAuth } from "google-auth-library"
 import { ProviderTransform } from "./transform"
 import { Installation } from "../installation"
 import { ModelID, ProviderID } from "./schema"
+import { sanitizeSurrogates } from "./sanitize-surrogates"
 
 const DEFAULT_CHUNK_TIMEOUT = 300_000
 
@@ -1082,15 +1083,63 @@ export namespace Provider {
 
       const configProvider = config.provider?.[providerID]
 
+      if (configProvider?.models) {
+        for (const [modelID, modelDef] of Object.entries(configProvider.models)) {
+          if (!provider.models[modelID]) {
+            const def = modelDef as any
+            provider.models[modelID] = {
+              id: def.id ?? modelID,
+              ...def,
+              api: { id: def.id ?? modelID },
+              providerID,
+            } as any
+          }
+        }
+      }
+
       for (const [modelID, model] of Object.entries(provider.models)) {
-        model.api.id = model.api.id ?? model.id ?? modelID
+        if (!model.api) model.api = { id: (model as any).id ?? modelID } as any
+        model.api.id = model.api.id ?? (model as any).id ?? modelID
+        if (!model.api.npm) {
+          const sibling = Object.values(provider.models).find((m) => m !== model && m.api?.npm)
+          model.api.npm = sibling?.api?.npm ?? "@ai-sdk/openai-compatible"
+        }
+        if (!model.api.url) {
+          const sibling = Object.values(provider.models).find((m) => m !== model && m.api?.url)
+          if (sibling?.api?.url) model.api.url = sibling.api.url
+        }
+        if (!model.capabilities) {
+          const m = model as any
+          model.capabilities = {
+            temperature: m.temperature ?? false,
+            reasoning: m.reasoning ?? false,
+            attachment: m.attachment ?? false,
+            toolcall: m.tool_call ?? true,
+            input: {
+              text: m.modalities?.input?.includes("text") ?? true,
+              audio: m.modalities?.input?.includes("audio") ?? false,
+              image: m.modalities?.input?.includes("image") ?? false,
+              video: m.modalities?.input?.includes("video") ?? false,
+              pdf: m.modalities?.input?.includes("pdf") ?? false,
+            },
+            output: {
+              text: m.modalities?.output?.includes("text") ?? true,
+              audio: m.modalities?.output?.includes("audio") ?? false,
+              image: m.modalities?.output?.includes("image") ?? false,
+              video: m.modalities?.output?.includes("video") ?? false,
+              pdf: m.modalities?.output?.includes("pdf") ?? false,
+            },
+            interleaved: m.interleaved ?? false,
+          }
+        }
         if (
           modelID === "gpt-5-chat-latest" ||
           (providerID === ProviderID.openrouter && modelID === "openai/gpt-5-chat")
         )
           delete provider.models[modelID]
         if (model.status === "alpha" && !Flag.OPENCODE_ENABLE_EXPERIMENTAL_MODELS) delete provider.models[modelID]
-        if (model.status === "deprecated") delete provider.models[modelID]
+        if (model.status === "deprecated" && !configProvider?.whitelist?.includes(modelID))
+          delete provider.models[modelID]
         if (
           (configProvider?.blacklist && configProvider.blacklist.includes(modelID)) ||
           (configProvider?.whitelist && !configProvider.whitelist.includes(modelID))
@@ -1202,6 +1251,10 @@ export namespace Provider {
 
         const combined = signals.length === 0 ? null : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
         if (combined) opts.signal = combined
+
+        if (typeof opts.body === "string" && opts.method === "POST") {
+          opts.body = sanitizeSurrogates(opts.body)
+        }
 
         // Strip openai itemId metadata following what codex does
         // Codex uses #[serde(skip_serializing)] on id fields for all item types:
