@@ -1,5 +1,6 @@
 import type { Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
+import { useFocusRestore } from "@opencode-ai/ui/context/focus-restore"
 import { useMutation } from "@tanstack/solid-query"
 import {
   batch,
@@ -61,6 +62,8 @@ import { Persist, persisted } from "@/utils/persist"
 import { extractPromptFromParts } from "@/utils/prompt"
 import { same } from "@/utils/same"
 import { formatServerError } from "@/utils/server-errors"
+import { setCursorPosition } from "@/components/prompt-input/editor-dom"
+import { promptLength } from "@/components/prompt-input/history"
 
 const emptyUserMessages: UserMessage[] = []
 type FollowupItem = FollowupDraft & { id: string }
@@ -319,6 +322,7 @@ export default function Page() {
   const file = useFile()
   const sync = useSync()
   const dialog = useDialog()
+  const refocus = useFocusRestore()
   const language = useLanguage()
   const sdk = useSDK()
   const settings = useSettings()
@@ -947,7 +951,40 @@ export default function Page() {
     setFileTreeTab("all")
   }
 
-  const focusInput = () => inputRef?.focus()
+  const focusInput = () => {
+    if (!inputRef?.isConnected) return
+    inputRef.focus()
+    setCursorPosition(inputRef, prompt.cursor() ?? promptLength(prompt.current()))
+  }
+  const focusEnd = () => {
+    if (!inputRef?.isConnected) return
+    inputRef.focus()
+    setCursorPosition(inputRef, promptLength(prompt.current()))
+  }
+  const focusSoon = () => {
+    const run = () => focusEnd()
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(run))
+      return
+    }
+    queueMicrotask(run)
+  }
+
+  onMount(() => {
+    refocus.set(focusInput)
+    focusSoon()
+  })
+  onCleanup(() => refocus.set())
+
+  createEffect(
+    on(
+      sessionKey,
+      () => {
+        focusSoon()
+      },
+      { defer: true },
+    ),
+  )
 
   useSessionCommands({
     navigateMessageByOffset,
