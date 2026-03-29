@@ -20,7 +20,7 @@ const ctx = {
   ask: async () => {},
 }
 
-const projectRoot = path.join(__dirname, "../..")
+const projectRoot = path.resolve(__dirname, "../..")
 
 describe("tool.bash", () => {
   test("basic", async () => {
@@ -33,7 +33,7 @@ describe("tool.bash", () => {
             command: "echo 'test'",
             description: "Echo test message",
           },
-          ctx,
+          ctx as any,
         )
         expect(result.metadata.exit).toBe(0)
         expect(result.metadata.output).toContain("test")
@@ -61,7 +61,7 @@ describe("tool.bash permissions", () => {
             command: "echo hello",
             description: "Echo hello",
           },
-          testCtx,
+          testCtx as any,
         )
         expect(requests.length).toBe(1)
         expect(requests[0].permission).toBe("bash")
@@ -70,30 +70,19 @@ describe("tool.bash permissions", () => {
     })
   })
 
-  test("asks for bash permission with multiple commands", async () => {
+  test("rejects multiple commands", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
         const bash = await BashTool.init()
-        const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
-        const testCtx = {
-          ...ctx,
-          ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
-            requests.push(req)
-          },
-        }
-        await bash.execute(
+        await expect(bash.execute(
           {
             command: "echo foo && echo bar",
             description: "Echo twice",
           },
-          testCtx,
-        )
-        expect(requests.length).toBe(1)
-        expect(requests[0].permission).toBe("bash")
-        expect(requests[0].patterns).toContain("echo foo")
-        expect(requests[0].patterns).toContain("echo bar")
+          ctx as any,
+        )).rejects.toThrow(/Multiple commands are not allowed/i)
       },
     })
   })
@@ -116,7 +105,7 @@ describe("tool.bash permissions", () => {
             command: "cd ../",
             description: "Change to parent directory",
           },
-          testCtx,
+          testCtx as any,
         )
         const extDirReq = requests.find((r) => r.permission === "external_directory")
         expect(extDirReq).toBeDefined()
@@ -143,7 +132,7 @@ describe("tool.bash permissions", () => {
             workdir: os.tmpdir(),
             description: "List temp dir",
           },
-          testCtx,
+          testCtx as any,
         )
         const extDirReq = requests.find((r) => r.permission === "external_directory")
         expect(extDirReq).toBeDefined()
@@ -176,7 +165,7 @@ describe("tool.bash permissions", () => {
             command: `cat ${filepath}`,
             description: "Read external file",
           },
-          testCtx,
+          testCtx as any,
         )
         const extDirReq = requests.find((r) => r.permission === "external_directory")
         const expected = path.join(outerTmp.path, "*")
@@ -208,7 +197,7 @@ describe("tool.bash permissions", () => {
             command: `rm -rf ${path.join(tmp.path, "nested")}`,
             description: "remove nested dir",
           },
-          testCtx,
+          testCtx as any,
         )
 
         const extDirReq = requests.find((r) => r.permission === "external_directory")
@@ -235,7 +224,7 @@ describe("tool.bash permissions", () => {
             command: "git log --oneline -5",
             description: "Git log",
           },
-          testCtx,
+          testCtx as any,
         )
         expect(requests.length).toBe(1)
         expect(requests[0].always.length).toBeGreaterThan(0)
@@ -262,7 +251,7 @@ describe("tool.bash permissions", () => {
             command: "cd .",
             description: "Stay in current directory",
           },
-          testCtx,
+          testCtx as any,
         )
         const bashReq = requests.find((r) => r.permission === "bash")
         expect(bashReq).toBeUndefined()
@@ -270,23 +259,13 @@ describe("tool.bash permissions", () => {
     })
   })
 
-  test("matches redirects in permission pattern", async () => {
+  test("rejects redirects", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
         const bash = await BashTool.init()
-        const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
-        const testCtx = {
-          ...ctx,
-          ask: async (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) => {
-            requests.push(req)
-          },
-        }
-        await bash.execute({ command: "cat > /tmp/output.txt", description: "Redirect ls output" }, testCtx)
-        const bashReq = requests.find((r) => r.permission === "bash")
-        expect(bashReq).toBeDefined()
-        expect(bashReq!.patterns).toContain("cat > /tmp/output.txt")
+        await expect(bash.execute({ command: "cat > /tmp/output.txt", description: "Redirect ls output" }, ctx as any)).rejects.toThrow(/Redirections are not allowed/i)
       },
     })
   })
@@ -304,7 +283,7 @@ describe("tool.bash permissions", () => {
             requests.push(req)
           },
         }
-        await bash.execute({ command: "ls -la", description: "List" }, testCtx)
+        await bash.execute({ command: "ls -la", description: "List" }, testCtx as any)
         const bashReq = requests.find((r) => r.permission === "bash")
         expect(bashReq).toBeDefined()
         const pattern = bashReq!.always[0]
@@ -326,7 +305,7 @@ describe("tool.bash truncation", () => {
             command: `seq 1 ${lineCount}`,
             description: "Generate lines exceeding limit",
           },
-          ctx,
+          ctx as any,
         )
         expect((result.metadata as any).truncated).toBe(true)
         expect(result.output).toContain("truncated")
@@ -340,13 +319,13 @@ describe("tool.bash truncation", () => {
       directory: projectRoot,
       fn: async () => {
         const bash = await BashTool.init()
-        const byteCount = Truncate.MAX_BYTES + 10000
+        // Generate a large number of bytes using seq
         const result = await bash.execute(
           {
-            command: `head -c ${byteCount} /dev/zero | tr '\\0' 'a'`,
+            command: `seq 1 200000`,
             description: "Generate bytes exceeding limit",
           },
-          ctx,
+          ctx as any,
         )
         expect((result.metadata as any).truncated).toBe(true)
         expect(result.output).toContain("truncated")
@@ -365,7 +344,7 @@ describe("tool.bash truncation", () => {
             command: "echo hello",
             description: "Echo hello",
           },
-          ctx,
+          ctx as any,
         )
         expect((result.metadata as any).truncated).toBe(false)
         const eol = process.platform === "win32" ? "\r\n" : "\n"
@@ -385,7 +364,7 @@ describe("tool.bash truncation", () => {
             command: `seq 1 ${lineCount}`,
             description: "Generate lines for file check",
           },
-          ctx,
+          ctx as any,
         )
         expect((result.metadata as any).truncated).toBe(true)
 
@@ -397,6 +376,88 @@ describe("tool.bash truncation", () => {
         expect(lines.length).toBe(lineCount)
         expect(lines[0]).toBe("1")
         expect(lines[lineCount - 1]).toBe(String(lineCount))
+      },
+    })
+  })
+})
+
+describe("tool.bash security hardening", () => {
+  test("blocks pipelines", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await BashTool.init()
+        await expect(bash.execute(
+          {
+            command: "ls | grep test",
+            description: "Try pipeline",
+          },
+          ctx as any,
+        )).rejects.toThrow(/Pipelines are not allowed/i)
+      },
+    })
+  })
+
+  test("blocks redirections", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await BashTool.init()
+        await expect(bash.execute(
+          {
+            command: "echo test > output.txt",
+            description: "Try redirection",
+          },
+          ctx as any,
+        )).rejects.toThrow(/Redirections are not allowed/i)
+      },
+    })
+  })
+
+  test("blocks command substitution", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await BashTool.init()
+        await expect(bash.execute(
+          {
+            command: "echo $(whoami)",
+            description: "Try command substitution",
+          },
+          ctx as any,
+        )).rejects.toThrow(/Command substitution is not allowed/i)
+      },
+    })
+  })
+
+  test("blocks multiple commands", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await BashTool.init()
+        await expect(bash.execute(
+          {
+            command: "ls;rm -rf /",
+            description: "Try multiple commands",
+          },
+          ctx as any,
+        )).rejects.toThrow(/Multiple commands are not allowed/i)
+      },
+    })
+  })
+
+  test("blocks heredocs", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await BashTool.init()
+        await expect(bash.execute(
+          {
+            command: "cat <<EOF\ntest\nEOF",
+            description: "Try heredoc",
+          },
+          ctx as any,
+        )).rejects.toThrow(/Redirections are not allowed/i)
       },
     })
   })

@@ -86,6 +86,53 @@ export const BashTool = Tool.define("bash", async () => {
       if (!tree) {
         throw new Error("Failed to parse command")
       }
+
+      // Check for dangerous shell syntax
+      const forbiddenNodes: Record<string, string> = {
+        pipeline: "Pipelines are not allowed",
+        redirected_statement: "Redirections are not allowed",
+        command_substitution: "Command substitution is not allowed",
+        process_substitution: "Process substitution is not allowed",
+        subshell: "Subshells are not allowed",
+        compound_statement: "Compound statements are not allowed",
+        background_command: "Background execution is not allowed",
+        list: "Multiple commands are not allowed",
+      }
+
+      for (const [nodeType, message] of Object.entries(forbiddenNodes)) {
+        const nodes = tree.rootNode.descendantsOfType(nodeType)
+        if (nodes.length > 0) {
+          // Special case: a list can contain a single command. 
+          // We only block it if it actually represents multiple commands.
+          if (nodeType === "list") {
+            const commands = tree.rootNode.descendantsOfType("command")
+            if (commands.length > 1) {
+              throw new Error(message)
+            }
+            continue
+          }
+          throw new Error(message)
+        }
+      }
+
+      // Validate command names and ensure no background execution
+      const commands = tree.rootNode.descendantsOfType("command")
+      if (commands.length > 1) {
+        throw new Error("Multiple commands are not allowed")
+      }
+
+      for (const node of commands) {
+        const nameNode = node.childForFieldName("name") || node.child(0)
+        if (nameNode) {
+          const commandName = nameNode.text
+          // Only allow alphanumeric, underscores, hyphens, and dots in command names
+          // We also allow forward slashes for paths, but not backslashes or other characters
+          if (!/^[a-zA-Z0-9_\-\.\/]+$/.test(commandName)) {
+            throw new Error(`Invalid command name: ${commandName}`)
+          }
+        }
+      }
+
       const directories = new Set<string>()
       if (!Instance.containsPath(cwd)) directories.add(cwd)
       const patterns = new Set<string>()
@@ -165,13 +212,25 @@ export const BashTool = Tool.define("bash", async () => {
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
-      const proc = spawn(params.command, {
+
+      // Sanitize environment variables to ensure a "sane" execution environment
+      const sanitizedEnv: any = {
+        ...process.env,
+        ...shellEnv.env,
+        TERM: "dumb", // Avoid escape sequences and interactive behaviors
+        PAGER: "cat", // Ensure paginated output doesn't block
+        EDITOR: "true", // Avoid opening editors
+        LC_ALL: "C", // Consistent language/sorting behavior
+      }
+
+      // Remove potentially dangerous environment variables if they exist
+      delete sanitizedEnv.LD_PRELOAD
+      delete sanitizedEnv.DYLD_INSERT_LIBRARIES
+
+      const proc = spawn(params.command, [], {
         shell,
         cwd,
-        env: {
-          ...process.env,
-          ...shellEnv.env,
-        },
+        env: sanitizedEnv,
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: process.platform === "win32",
