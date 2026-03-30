@@ -1,9 +1,10 @@
 import { afterEach, test, expect } from "bun:test"
 import { Skill } from "../../src/skill"
+import { Config } from "../../src/config/config"
 import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
-import path from "path"
-import fs from "fs/promises"
+import path from "node:path"
+import fs from "node:fs/promises"
 
 afterEach(async () => {
   await Instance.disposeAll()
@@ -51,7 +52,7 @@ Instructions here.
     fn: async () => {
       const skills = await Skill.all()
       expect(skills.length).toBe(1)
-      const testSkill = skills.find((s) => s.name === "test-skill")
+      const testSkill = skills.find((s: Skill.Info) => s.name === "test-skill")
       expect(testSkill).toBeDefined()
       expect(testSkill!.description).toBe("A test skill for verification.")
       expect(testSkill!.location).toContain(path.join("skill", "test-skill", "SKILL.md"))
@@ -95,6 +96,85 @@ description: Skill for dirs test.
   }
 })
 
+test("skills start enabled and can be disabled and re-enabled", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const skillDir = path.join(dir, ".opencode", "skill", "toggle-skill")
+      await Bun.write(
+        path.join(skillDir, "SKILL.md"),
+        `---
+name: toggle-skill
+description: Skill for toggle test.
+---
+
+# Toggle Skill
+`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      expect(await Skill.isEnabled("toggle-skill")).toBe(true)
+      expect(await Skill.status()).toEqual({
+        "toggle-skill": { status: "enabled" },
+      })
+      await Skill.disable("toggle-skill")
+      expect(await Skill.isEnabled("toggle-skill")).toBe(false)
+      expect(await Skill.available()).toHaveLength(1)
+      expect(await Skill.status()).toEqual({
+        "toggle-skill": { status: "disabled" },
+      })
+      await Skill.enable("toggle-skill")
+      expect(await Skill.isEnabled("toggle-skill")).toBe(true)
+      expect(await Skill.status()).toEqual({
+        "toggle-skill": { status: "enabled" },
+      })
+    },
+  })
+})
+
+test("skills can start disabled from config", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    config: {
+      skills: {
+        enabled: {
+          "startup-skill": false,
+        },
+      },
+    },
+    init: async (dir) => {
+      const skillDir = path.join(dir, ".opencode", "skill", "startup-skill")
+      await Bun.write(
+        path.join(skillDir, "SKILL.md"),
+        `---
+name: startup-skill
+description: Skill for startup default test.
+---
+
+# Startup Skill
+`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      expect(await Skill.isEnabled("startup-skill")).toBe(false)
+      expect(await Skill.status()).toEqual({
+        "startup-skill": { status: "disabled" },
+      })
+      expect(await Skill.available()).toHaveLength(1)
+      await Skill.enable("startup-skill")
+      expect(await Skill.isEnabled("startup-skill")).toBe(true)
+    },
+  })
+})
+
 test("discovers multiple skills from .opencode/skill/ directory", async () => {
   await using tmp = await tmpdir({
     git: true,
@@ -129,8 +209,8 @@ description: Second test skill.
     fn: async () => {
       const skills = await Skill.all()
       expect(skills.length).toBe(2)
-      expect(skills.find((s) => s.name === "skill-one")).toBeDefined()
-      expect(skills.find((s) => s.name === "skill-two")).toBeDefined()
+      expect(skills.find((s: Skill.Info) => s.name === "skill-one")).toBeDefined()
+      expect(skills.find((s: Skill.Info) => s.name === "skill-two")).toBeDefined()
     },
   })
 })
@@ -182,7 +262,7 @@ description: A skill in the .claude/skills directory.
     fn: async () => {
       const skills = await Skill.all()
       expect(skills.length).toBe(1)
-      const claudeSkill = skills.find((s) => s.name === "claude-skill")
+      const claudeSkill = skills.find((s: Skill.Info) => s.name === "claude-skill")
       expect(claudeSkill).toBeDefined()
       expect(claudeSkill!.location).toContain(path.join(".claude", "skills", "claude-skill", "SKILL.md"))
     },
@@ -247,7 +327,7 @@ description: A skill in the .agents/skills directory.
     fn: async () => {
       const skills = await Skill.all()
       expect(skills.length).toBe(1)
-      const agentSkill = skills.find((s) => s.name === "agent-skill")
+      const agentSkill = skills.find((s: Skill.Info) => s.name === "agent-skill")
       expect(agentSkill).toBeDefined()
       expect(agentSkill!.location).toContain(path.join(".agents", "skills", "agent-skill", "SKILL.md"))
     },
@@ -325,8 +405,8 @@ description: A skill in the .agents/skills directory.
     fn: async () => {
       const skills = await Skill.all()
       expect(skills.length).toBe(2)
-      expect(skills.find((s) => s.name === "claude-skill")).toBeDefined()
-      expect(skills.find((s) => s.name === "agent-skill")).toBeDefined()
+      expect(skills.find((s: Skill.Info) => s.name === "claude-skill")).toBeDefined()
+      expect(skills.find((s: Skill.Info) => s.name === "agent-skill")).toBeDefined()
     },
   })
 })
@@ -389,4 +469,86 @@ description: A skill in the .opencode/skills directory.
       expect(dirs.length).toBe(4)
     },
   })
+})
+
+test("Skill.disable and Skill.enable update runtime status", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const skillDir = path.join(dir, ".opencode", "skill", "test-skill")
+      await Bun.write(
+        path.join(skillDir, "SKILL.md"),
+        `---
+name: test-skill
+description: A test skill for toggle testing.
+---
+
+# Test Skill
+`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Skill.disable("test-skill")
+      const statusAfterDisable = await Skill.status()
+      expect(statusAfterDisable["test-skill"]?.status).toBe("disabled")
+
+      await Instance.disposeAll()
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          await Skill.enable("test-skill")
+          const statusAfterEnable = await Skill.status()
+          expect(statusAfterEnable["test-skill"]?.status).toBe("enabled")
+        },
+      })
+    },
+  })
+})
+
+test("Config.update persists skill enabled state across restart", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const skillDir = path.join(dir, ".opencode", "skill", "test-skill")
+      await Bun.write(
+        path.join(skillDir, "SKILL.md"),
+        `---
+name: test-skill
+description: A test skill for persistence testing.
+---
+
+# Test Skill
+`,
+      )
+    },
+  })
+
+  // Simulate route handler: disable in-memory, then persist to config file
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Skill.disable("test-skill")
+      await Config.update({ skills: { enabled: { "test-skill": false } } })
+    },
+  })
+
+  const configPath = path.join(tmp.path, "config.json")
+  const config = JSON.parse(await fs.readFile(configPath, "utf-8"))
+  expect(config.skills?.enabled?.["test-skill"]).toBe(false)
+
+  // Simulate route handler: re-enable in-memory, then persist to config file
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Skill.enable("test-skill")
+      await Config.update({ skills: { enabled: { "test-skill": true } } })
+    },
+  })
+
+  const config2 = JSON.parse(await fs.readFile(configPath, "utf-8"))
+  expect(config2.skills?.enabled?.["test-skill"]).toBe(true)
 })
