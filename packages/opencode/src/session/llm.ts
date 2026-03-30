@@ -15,11 +15,17 @@ import { SystemPrompt } from "./system"
 import { Flag } from "@/flag/flag"
 import { Permission } from "@/permission"
 import { Auth } from "@/auth"
+import { SessionID } from "./schema"
+import { SessionStart } from "./start"
 import { Installation } from "@/installation"
 
 export namespace LLM {
   const log = Log.create({ service: "llm" })
   export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
+
+  function wrap(input: string[]) {
+    return ["<session-start-context>", ...input, "</session-start-context>"].join("\n\n")
+  }
 
   export type StreamInput = {
     user: MessageV2.User
@@ -88,12 +94,22 @@ export namespace LLM {
     const isOpenaiOauth = provider.id === "openai" && auth?.type === "oauth"
 
     const system: string[] = []
+    // Consume one-shot session-start context injected by plugins via the
+    // session.start hook. take() reads and clears in a single Database.use()
+    // call. If the stream setup fails after this point, the context is lost —
+    // this is an accepted tradeoff to keep the code simple. Because this state
+    // is only cleared on the next LLM turn, pending context can also become
+    // stale if a session is resumed/start-triggered but not prompted soon after.
+    // If plugins start depending on fresher resume state, consider trigger-aware
+    // expiry or replacement semantics instead of unbounded accumulation.
+    const pending = await SessionStart.take(SessionID.make(input.sessionID))
     system.push(
       [
         // use agent prompt otherwise provider prompt
         ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
         // any custom prompt passed into this call
         ...input.system,
+        ...(pending.length > 0 ? [wrap(pending)] : []),
         // any custom prompt from last user message
         ...(input.user.system ? [input.user.system] : []),
       ]
@@ -220,7 +236,10 @@ export namespace LLM {
     // from the workflow service are executed via opencode's tool system
     // and results sent back over the WebSocket.
     if (language instanceof GitLabWorkflowLanguageModel) {
-      const workflowModel = language
+      const workflowModel = language as GitLabWorkflowLanguageModel & {
+        systemPrompt?: string
+        toolExecutor?: (toolName: string, argsJson: string, requestID: string) => Promise<unknown>
+      }
       workflowModel.systemPrompt = system.join("\n")
       workflowModel.toolExecutor = async (toolName, argsJson, _requestID) => {
         const t = tools[toolName]
