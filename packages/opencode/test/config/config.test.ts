@@ -18,6 +18,7 @@ import path from "path"
 import fs from "fs/promises"
 import { pathToFileURL } from "url"
 import { Global } from "../../src/global"
+import { Installation } from "../../src/installation"
 import { ProjectID } from "../../src/project/schema"
 import { Filesystem } from "../../src/util/filesystem"
 import * as Network from "../../src/util/network"
@@ -814,6 +815,52 @@ test("installs dependencies in writable OPENCODE_CONFIG_DIR", async () => {
     install.mockRestore()
     if (prev === undefined) delete process.env.OPENCODE_CONFIG_DIR
     else process.env.OPENCODE_CONFIG_DIR = prev
+  }
+})
+
+test("uses latest plugin helper for config dependency installs", async () => {
+  await using tmp = await tmpdir()
+  const dir = path.join(tmp.path, "config")
+  await fs.mkdir(dir, { recursive: true })
+  const local = spyOn(Installation, "isLocal").mockReturnValue(false)
+  const online = spyOn(Network, "online").mockReturnValue(false)
+  const install = spyOn(Npm, "install").mockImplementation(async (dir: string) => {
+    const mod = path.join(dir, "node_modules", "@opencode-ai", "plugin")
+    await fs.mkdir(mod, { recursive: true })
+    await Filesystem.write(
+      path.join(mod, "package.json"),
+      JSON.stringify({ name: "@opencode-ai/plugin", version: "1.3.13" }),
+    )
+  })
+
+  try {
+    await Config.installDependencies(dir)
+    const json = await Filesystem.readJson<{ dependencies?: Record<string, string> }>(path.join(dir, "package.json"))
+    expect(json.dependencies?.["@opencode-ai/plugin"]).toBe("latest")
+  } finally {
+    local.mockRestore()
+    online.mockRestore()
+    install.mockRestore()
+  }
+})
+
+test("treats latest plugin helper as current", async () => {
+  await using tmp = await tmpdir()
+  const dir = path.join(tmp.path, "config")
+  const mod = path.join(dir, "node_modules", "@opencode-ai", "plugin")
+  await fs.mkdir(mod, { recursive: true })
+  await Filesystem.write(
+    path.join(dir, "package.json"),
+    JSON.stringify({ dependencies: { "@opencode-ai/plugin": "latest" } }),
+  )
+  const local = spyOn(Installation, "isLocal").mockReturnValue(false)
+  const online = spyOn(Network, "online").mockReturnValue(false)
+
+  try {
+    expect(await Config.needsInstall(dir)).toBe(false)
+  } finally {
+    local.mockRestore()
+    online.mockRestore()
   }
 })
 
