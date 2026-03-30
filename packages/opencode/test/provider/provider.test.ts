@@ -2282,3 +2282,62 @@ test("cloudflare-ai-gateway forwards config metadata options", async () => {
     },
   })
 })
+
+test("env-only provider has no timeout in listed options — schema default does not apply", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      const providers = await Provider.list()
+      expect(providers["anthropic"]).toBeDefined()
+      // No options block in config — provider.options comes from fromModelsDevProvider
+      // which initialises it as {}, so the Zod .default(300000) never runs.
+      // This is why the ??= in getSDK is necessary: it is the only fallback for this path.
+      expect(providers["anthropic"].options.timeout).toBeUndefined()
+    },
+  })
+})
+
+test("timeout: false in config is preserved through Provider.list — ??= does not overwrite false", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          provider: {
+            anthropic: {
+              options: {
+                timeout: false,
+              },
+            },
+          },
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      const providers = await Provider.list()
+      expect(providers["anthropic"]).toBeDefined()
+      // false is not nullish, so options["timeout"] ??= 300000 leaves it as false.
+      expect(providers["anthropic"].options.timeout).toBe(false)
+    },
+  })
+})
