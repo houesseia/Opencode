@@ -18,6 +18,8 @@ import { Shell } from "@/shell/shell"
 import { BashArity } from "@/permission/arity"
 import { Truncate } from "./truncate"
 import { Plugin } from "@/plugin"
+import { getSandboxProvider, type SandboxProvider } from "../sandbox/provider"
+import { Config } from "../config/config"
 
 const MAX_METADATA_LENGTH = 30_000
 const DEFAULT_TIMEOUT = Flag.OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 2 * 60 * 1000
@@ -293,7 +295,33 @@ async function shellEnv(ctx: Tool.Context, cwd: string) {
   }
 }
 
-function launch(shell: string, name: string, command: string, cwd: string, env: NodeJS.ProcessEnv) {
+function launch(
+  shell: string,
+  name: string,
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  provider?: SandboxProvider,
+  options?: { envWhitelist?: string[]; networkDomains?: string[]; denyWorkspacePatterns?: string[]; denyBinaries?: string[] }
+) {
+  if (provider) {
+    const wrapped = provider.wrap(shell, command, { cwd, env, ...options })
+    const proc = spawn(wrapped.executable, wrapped.args, {
+      cwd,
+      env: wrapped.env || env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+      windowsHide: process.platform === "win32",
+    })
+    
+    if (wrapped.cleanup) {
+      proc.on("close", wrapped.cleanup)
+      proc.on("error", wrapped.cleanup)
+    }
+    
+    return proc
+  }
+
   if (process.platform === "win32" && PS.has(name)) {
     return spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
       cwd,
@@ -326,7 +354,27 @@ async function run(
   },
   ctx: Tool.Context,
 ) {
-  const proc = launch(input.shell, input.name, input.command, input.cwd, input.env)
+  const config = await Config.get()
+  const sandboxConfig = config.bash_sandbox || {}
+  const enabled = sandboxConfig.enabled === true || sandboxConfig.enabled === "auto"
+  const providerName = sandboxConfig.provider || "srt"
+  const envWhitelist = sandboxConfig.env_whitelist
+  const networkDomains = sandboxConfig.domains
+  const denyWorkspacePatterns = sandboxConfig.deny_workspace_patterns
+  const denyBinaries = sandboxConfig.deny_binaries
+
+  let provider: SandboxProvider | undefined
+  if (enabled) {
+    if (process.platform === "win32") {
+      throw new Error(`Sandboxing is strictly required by configuration, but is not supported on Windows natively. Please disable 'bash_sandbox' in your config or run on macOS/Linux.`)
+    }
+    provider = getSandboxProvider(providerName)
+    if (!provider || !provider.isAvailable()) {
+      throw new Error(`Sandboxing is strictly required by configuration, but the '${providerName}' provider is unavailable. If you are using 'srt', please refer to Anthropic's Sandbox Runtime repository at https://github.com/anthropics/anthropic-sandbox to install it on your system.`)
+    }
+  }
+
+  const proc = launch(input.shell, input.name, input.command, input.cwd, input.env, provider, { envWhitelist, networkDomains, denyWorkspacePatterns, denyBinaries })
   let output = ""
 
   ctx.metadata({
