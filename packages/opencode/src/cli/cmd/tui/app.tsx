@@ -16,6 +16,7 @@ import {
   on,
 } from "solid-js"
 import { win32DisableProcessedInput, win32InstallCtrlCGuard } from "./win32"
+import { MCP } from "@/mcp"
 import { Flag } from "@/flag/flag"
 import semver from "semver"
 import { DialogProvider, useDialog } from "@tui/ui/dialog"
@@ -887,6 +888,63 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
     return render({ params: route.data.data })
   })
 
+  const updated = Reflect.get(MCP, "ResourceUpdated")
+  if (updated && typeof updated === "object" && "type" in updated && typeof updated.type === "string") {
+    sdk.event.on(updated.type, (evt) => {
+      toast.show({
+        title: "Resource Updated",
+        message: `${evt.properties.uri} (${evt.properties.server})`,
+        variant: "info",
+        duration: 5000,
+      })
+
+      // If autoprompt is enabled for this server, trigger AI with updated resource info
+      const mcp = sync.data.config.mcp?.[evt.properties.server]
+      if (mcp && typeof mcp === "object" && "autoprompt" in mcp && mcp.autoprompt) {
+        const prompt = {
+          system: `An MCP resource has been updated. Resource URI: "${evt.properties.uri}" from server "${evt.properties.server}". Read the resource to review the latest content and take appropriate action.`,
+          parts: [
+            {
+              type: "text" as const,
+              text: `Resource updated: ${evt.properties.uri} (${evt.properties.server})`,
+            },
+          ],
+        }
+        if (route.data.type === "session") {
+          const status = sync.data.session_status?.[route.data.sessionID]
+          if (!status || status.type === "idle") {
+            sdk.client.session
+              .promptAsync({ sessionID: route.data.sessionID, ...prompt })
+              .catch((e) => console.error("failed to trigger AI for resource update", e))
+          }
+          return
+        }
+        sdk.client.session
+          .create({})
+          .then((res) => {
+            const id = res.data?.id
+            if (!id) return
+            route.navigate({ type: "session", sessionID: id })
+            sdk.client.session
+              .promptAsync({ sessionID: id, ...prompt })
+              .catch((e) => console.error("failed to trigger AI for resource update", e))
+          })
+          .catch((e) => console.error("failed to create session for resource update", e))
+      }
+    })
+  }
+
+  const changed = Reflect.get(MCP, "ResourceListChanged")
+  if (changed && typeof changed === "object" && "type" in changed && typeof changed.type === "string") {
+    sdk.event.on(changed.type, (evt) => {
+      toast.show({
+        title: "MCP Resources Changed",
+        message: `Server "${evt.properties.server}" resource list updated`,
+        variant: "info",
+        duration: 3000,
+      })
+    })
+  }
   return (
     <box
       width={dimensions().width}

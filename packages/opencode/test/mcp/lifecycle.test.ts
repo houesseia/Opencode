@@ -1,4 +1,5 @@
 import { test, expect, mock, beforeEach } from "bun:test"
+import { Effect, ManagedRuntime } from "effect"
 
 // --- Mock infrastructure ---
 
@@ -10,6 +11,9 @@ interface MockClientState {
   listToolsError: string
   listPromptsShouldFail: boolean
   listResourcesShouldFail: boolean
+  supportsSubscriptions: boolean
+  subscribeCalls: string[]
+  unsubscribeCalls: string[]
   prompts: Array<{ name: string; description?: string }>
   resources: Array<{ name: string; uri: string; description?: string }>
   closed: boolean
@@ -37,6 +41,9 @@ function getOrCreateClientState(name?: string): MockClientState {
       listToolsError: "listTools failed",
       listPromptsShouldFail: false,
       listResourcesShouldFail: false,
+      supportsSubscriptions: false,
+      subscribeCalls: [],
+      unsubscribeCalls: [],
       prompts: [],
       resources: [],
       closed: false,
@@ -125,6 +132,11 @@ mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
       this._state?.notificationHandlers.set(schema, handler)
     }
 
+    getServerCapabilities() {
+      if (!this._state?.supportsSubscriptions) return {}
+      return { resources: { subscribe: true } }
+    }
+
     async listTools() {
       if (this._state) this._state.listToolsCalls++
       if (this._state?.listToolsShouldFail) {
@@ -145,6 +157,14 @@ mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
         throw new Error("listResources failed")
       }
       return { resources: this._state?.resources ?? [] }
+    }
+
+    async subscribeResource(input: { uri: string }) {
+      this._state?.subscribeCalls.push(input.uri)
+    }
+
+    async unsubscribeResource(input: { uri: string }) {
+      this._state?.unsubscribeCalls.push(input.uri)
     }
 
     async close() {
@@ -500,6 +520,59 @@ test(
       const key = Object.keys(resources)[0]
       expect(key).toContain("resource-server")
       expect(key).toContain("my-resource")
+    },
+  ),
+)
+
+test(
+  "service exposes subscribe, unsubscribe, and subscriptions for resource updates",
+  withInstance(
+    {
+      "sub-server": {
+        type: "local",
+        command: ["echo", "test"],
+      },
+    },
+    async () => {
+      lastCreatedClientName = "sub-server"
+      const serverState = getOrCreateClientState("sub-server")
+      serverState.supportsSubscriptions = true
+      const rt = ManagedRuntime.make(MCP.defaultLayer)
+
+      try {
+        await rt.runPromise(
+          MCP.Service.use((svc) =>
+            Effect.gen(function* () {
+              expect(typeof svc.subscribe).toBe("function")
+              expect(typeof svc.unsubscribe).toBe("function")
+              expect(typeof svc.subscriptions).toBe("function")
+
+              yield* svc.add("sub-server", {
+                type: "local",
+                command: ["echo", "test"],
+              })
+
+              const subscribe = svc.subscribe
+              const unsubscribe = svc.unsubscribe
+              const subscriptions = svc.subscriptions
+
+              if (!subscribe || !unsubscribe || !subscriptions) {
+                throw new Error("subscription methods missing")
+              }
+
+              expect(yield* subscribe("sub-server", "file:///notes.md")).toBe(true)
+              expect(yield* subscriptions()).toEqual({ "sub-server": ["file:///notes.md"] })
+              expect(yield* unsubscribe("sub-server", "file:///notes.md")).toBe(true)
+              expect(yield* subscriptions()).toEqual({})
+            }),
+          ),
+        )
+      } finally {
+        await rt.dispose()
+      }
+
+      expect(serverState.subscribeCalls).toEqual(["file:///notes.md"])
+      expect(serverState.unsubscribeCalls).toEqual(["file:///notes.md"])
     },
   ),
 )
