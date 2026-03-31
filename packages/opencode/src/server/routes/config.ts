@@ -30,7 +30,12 @@ export const ConfigRoutes = lazy(() =>
         },
       }),
       async (c) => {
-        return c.json(await Config.get())
+        const config = await Config.get()
+        if (c.req.query("compact") === "true") {
+          const { agent, command, ...rest } = config as Record<string, unknown>
+          return c.json(rest)
+        }
+        return c.json(config)
       },
     )
     .patch(
