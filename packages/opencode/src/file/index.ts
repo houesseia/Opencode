@@ -13,9 +13,10 @@ import z from "zod"
 import { Global } from "../global"
 import { Instance } from "../project/instance"
 import { Filesystem } from "../util/filesystem"
+import { Glob } from "../util/glob"
 import { Log } from "../util/log"
+import { Fff } from "./fff"
 import { Protected } from "./protected"
-import { Ripgrep } from "./ripgrep"
 
 export namespace File {
   export const Info = z
@@ -387,7 +388,13 @@ export namespace File {
             next.dirs = Array.from(dirs).toSorted()
           } else {
             const seen = new Set<string>()
-            for await (const file of Ripgrep.files({ cwd: Instance.directory })) {
+            for (const file of (
+              await Glob.scan("**/*", {
+                cwd: Instance.directory,
+                include: "file",
+                dot: true,
+              })
+            ).toSorted((a, b) => a.localeCompare(b))) {
               next.files.push(file)
               let current = file
               while (true) {
@@ -633,15 +640,41 @@ export namespace File {
         dirs?: boolean
         type?: "file" | "directory"
       }) {
+        const query = input.query.trim()
+        const limit = input.limit ?? 100
+        const kind = input.type ?? (input.dirs === false ? "file" : "all")
+        const slash = /[\\/]/.test(query)
+        const dot = query.includes(".")
+        const fast = slash || dot
+        log.info("search", { query, kind })
+
+        if (query && fast && kind === "file") {
+          const files = yield* Effect.promise(() =>
+            Fff.files({
+              cwd: Instance.directory,
+              query,
+              size: slash ? limit : Math.max(limit * 5, 100),
+            })
+              .then((out) => {
+                const rows = Array.from(new Set(out.items.map((item) => item.relativePath.replaceAll("\\", "/"))))
+                if (slash || !dot) return rows.slice(0, limit)
+                const name = query.toLowerCase()
+                const exact = rows.filter((file) => file.split("/").at(-1)?.toLowerCase() === name)
+                const sort = exact.length ? exact.toSorted((a, b) => a.length - b.length || a.localeCompare(b)) : rows
+                return sort.slice(0, limit)
+              })
+              .catch(() => []),
+          )
+          if (files.length) {
+            log.info("search", { query, kind, results: files.length, mode: "fff" })
+            return files
+          }
+        }
+
         yield* ensure()
         const { cache } = yield* InstanceState.get(state)
 
         return yield* Effect.promise(async () => {
-          const query = input.query.trim()
-          const limit = input.limit ?? 100
-          const kind = input.type ?? (input.dirs === false ? "file" : "all")
-          log.info("search", { query, kind })
-
           const result = cache
           const preferHidden = query.startsWith(".") || query.includes("/.")
 
