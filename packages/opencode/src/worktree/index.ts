@@ -12,7 +12,7 @@ import { Slug } from "@opencode-ai/util/slug"
 import { errorMessage } from "../util/error"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
-import { Effect, Layer, Path, Scope, ServiceMap, Stream } from "effect"
+import { Cause, Effect, Layer, Path, Scope, ServiceMap, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { NodePath } from "@effect/platform-node"
 import { AppFileSystem } from "@/filesystem"
@@ -182,8 +182,9 @@ export namespace Worktree {
 
       const git = Effect.fnUntraced(
         function* (args: string[], opts?: { cwd?: string }) {
+          const cmd = args[0] === "fsmonitor--daemon" ? args : ["-c", "core.fsmonitor=false", ...args]
           const handle = yield* spawner.spawn(
-            ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
+            ChildProcess.make("git", cmd, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
           )
           const [text, stderr] = yield* Effect.all(
             [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
@@ -359,6 +360,23 @@ export namespace Worktree {
         )
       }
 
+      function transient(message: string) {
+        const text = message.toLowerCase()
+        return [
+          "permission denied",
+          "access is denied",
+          "device or resource busy",
+          "resource busy",
+          "directory not empty",
+          "failed to remove",
+          "unable to unlink",
+          "cannot unlink",
+          "cannot access the file",
+          "used by another process",
+          "worktree reset left local changes",
+        ].some((item) => text.includes(item))
+      }
+
       const remove = Effect.fn("Worktree.remove")(function* (input: RemoveInput) {
         if (Instance.project.vcs !== "git") {
           throw new NotGitError({ message: "Worktrees are only supported for git projects" })
@@ -514,6 +532,7 @@ export namespace Worktree {
         }
 
         const worktreePath = entry.path
+        yield* Effect.promise(() => Instance.disposeDirectory(worktreePath))
 
         const remoteList = yield* git(["remote"], { cwd: Instance.worktree })
         if (remoteList.code !== 0) {
@@ -541,6 +560,11 @@ export namespace Worktree {
         const remoteBranch =
           remote && remoteTarget.startsWith(`${remote}/`) ? remoteTarget.slice(`${remote}/`.length) : ""
 
+        const cfg = yield* git(["config", "init.defaultBranch"], { cwd: Instance.worktree })
+        const pref = cfg.code === 0 ? cfg.text.trim() : ""
+        const prefCheck = pref
+          ? yield* git(["show-ref", "--verify", "--quiet", `refs/heads/${pref}`], { cwd: Instance.worktree })
+          : undefined
         const [mainCheck, masterCheck] = yield* Effect.all(
           [
             git(["show-ref", "--verify", "--quiet", "refs/heads/main"], { cwd: Instance.worktree }),
@@ -548,7 +572,8 @@ export namespace Worktree {
           ],
           { concurrency: 2 },
         )
-        const localBranch = mainCheck.code === 0 ? "main" : masterCheck.code === 0 ? "master" : ""
+        const localBranch =
+          prefCheck?.code === 0 ? pref : mainCheck.code === 0 ? "main" : masterCheck.code === 0 ? "master" : ""
 
         const target = remoteBranch ? `${remote}/${remoteBranch}` : localBranch
         if (!target) {
@@ -563,43 +588,65 @@ export namespace Worktree {
           )
         }
 
-        yield* gitExpect(
-          ["reset", "--hard", target],
-          { cwd: worktreePath },
-          (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to reset worktree to target" }),
-        )
+        const restore = (left: number): Effect.Effect<void> =>
+          Effect.gen(function* () {
+            yield* stopFsmonitor(worktreePath)
 
-        const cleanResult = yield* sweep(worktreePath)
-        if (cleanResult.code !== 0) {
-          throw new ResetFailedError({ message: cleanResult.stderr || cleanResult.text || "Failed to clean worktree" })
-        }
+            yield* gitExpect(
+              ["reset", "--hard", target],
+              { cwd: worktreePath },
+              (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to reset worktree to target" }),
+            )
 
-        yield* gitExpect(
-          ["submodule", "update", "--init", "--recursive", "--force"],
-          { cwd: worktreePath },
-          (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to update submodules" }),
-        )
+            const cleanResult = yield* sweep(worktreePath)
+            if (cleanResult.code !== 0) {
+              throw new ResetFailedError({
+                message: cleanResult.stderr || cleanResult.text || "Failed to clean worktree",
+              })
+            }
 
-        yield* gitExpect(
-          ["submodule", "foreach", "--recursive", "git", "reset", "--hard"],
-          { cwd: worktreePath },
-          (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to reset submodules" }),
-        )
+            yield* gitExpect(
+              ["submodule", "update", "--init", "--recursive", "--force"],
+              { cwd: worktreePath },
+              (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to update submodules" }),
+            )
 
-        yield* gitExpect(
-          ["submodule", "foreach", "--recursive", "git", "clean", "-fdx"],
-          { cwd: worktreePath },
-          (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to clean submodules" }),
-        )
+            yield* gitExpect(
+              ["submodule", "foreach", "--recursive", "git", "reset", "--hard"],
+              { cwd: worktreePath },
+              (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to reset submodules" }),
+            )
 
-        const status = yield* git(["-c", "core.fsmonitor=false", "status", "--porcelain=v1"], { cwd: worktreePath })
-        if (status.code !== 0) {
-          throw new ResetFailedError({ message: status.stderr || status.text || "Failed to read git status" })
-        }
+            yield* gitExpect(
+              ["submodule", "foreach", "--recursive", "git", "clean", "-fdx"],
+              { cwd: worktreePath },
+              (r) => new ResetFailedError({ message: r.stderr || r.text || "Failed to clean submodules" }),
+            )
 
-        if (status.text.trim()) {
-          throw new ResetFailedError({ message: `Worktree reset left local changes:\n${status.text.trim()}` })
-        }
+            const status = yield* git(["status", "--porcelain=v1"], { cwd: worktreePath })
+            if (status.code !== 0) {
+              throw new ResetFailedError({ message: status.stderr || status.text || "Failed to read git status" })
+            }
+
+            if (status.text.trim()) {
+              throw new ResetFailedError({ message: `Worktree reset left local changes:\n${status.text.trim()}` })
+            }
+          }).pipe(
+            Effect.catchCause((cause): Effect.Effect<void> => {
+              const reason = cause.reasons.find(Cause.isDieReason)
+              if (
+                process.platform === "win32" &&
+                left > 1 &&
+                ResetFailedError.isInstance(reason?.defect) &&
+                transient(reason.defect.data.message)
+              ) {
+                return Effect.sleep(100).pipe(Effect.flatMap(() => restore(left - 1)))
+              }
+              return Effect.failCause(cause).pipe(Effect.orDie)
+            }),
+          )
+
+        yield* restore(process.platform === "win32" ? 5 : 1)
 
         yield* runStartScripts(worktreePath, { projectID: Instance.project.id }).pipe(
           Effect.catchCause((cause) => Effect.sync(() => log.error("worktree start task failed", { cause }))),

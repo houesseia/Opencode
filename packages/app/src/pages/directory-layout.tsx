@@ -3,18 +3,32 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/util/encode"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, type ParentProps, Show } from "solid-js"
+import { useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
 import { SyncProvider, useSync } from "@/context/sync"
+import { syncProject } from "@/pages/directory-layout-sync"
 import { decode64 } from "@/utils/base64"
 
 function DirectoryDataProvider(props: ParentProps<{ directory: string }>) {
   const location = useLocation()
+  const layout = useLayout()
   const navigate = useNavigate()
   const params = useParams()
   const sync = useSync()
   const slug = createMemo(() => base64Encode(props.directory))
+  let synced: string | undefined
+
+  createEffect(() => {
+    synced = syncProject(
+      synced,
+      sync.data.path.directory,
+      sync.data.path.worktree,
+      layout.projects.open,
+      layout.projects.close,
+    )
+  })
 
   createEffect(() => {
     const next = sync.data.path.directory
