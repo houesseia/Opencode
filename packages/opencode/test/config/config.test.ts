@@ -169,6 +169,37 @@ test("loads JSONC config file", async () => {
   })
 })
 
+test("substitutes {cmd:} tokens in config file", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Filesystem.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          mcp: {
+            test: {
+              type: "remote",
+              url: "https://example.com/mcp",
+              headers: {
+                Authorization: "Bearer {cmd:echo test_token}",
+              },
+            },
+          },
+        }),
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const config = await Config.get()
+      const mcpConfig = config.mcp?.test as { type: "remote"; headers?: Record<string, string> } | undefined
+      expect(mcpConfig?.headers?.Authorization).toBe("Bearer test_token")
+    },
+  })
+})
+
 test("merges multiple config files with correct precedence", async () => {
   await using tmp = await tmpdir({
     init: async (dir) => {
@@ -2205,6 +2236,41 @@ describe("OPENCODE_CONFIG_CONTENT token substitution", () => {
         fn: async () => {
           const config = await Config.get()
           expect(config.username).toBe("secret_key_from_file")
+        },
+      })
+    } finally {
+      if (originalEnv !== undefined) {
+        process.env["OPENCODE_CONFIG_CONTENT"] = originalEnv
+      } else {
+        delete process.env["OPENCODE_CONFIG_CONTENT"]
+      }
+    }
+  })
+
+  test("substitutes {cmd:} tokens", async () => {
+    const originalEnv = process.env["OPENCODE_CONFIG_CONTENT"]
+
+    try {
+      process.env["OPENCODE_CONFIG_CONTENT"] = JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          github: {
+            type: "remote",
+            url: "https://example.com/mcp",
+            headers: {
+              Authorization: "Bearer {cmd:echo test_token}",
+            },
+          },
+        },
+      })
+
+      await using tmp = await tmpdir()
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const config = await Config.get()
+          const mcpConfig = config.mcp?.github as { type: "remote"; headers?: Record<string, string> } | undefined
+          expect(mcpConfig?.headers?.Authorization).toBe("Bearer test_token")
         },
       })
     } finally {
