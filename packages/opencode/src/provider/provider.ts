@@ -34,6 +34,7 @@ import { createOpenAI } from "@ai-sdk/openai"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import { createOpenaiCompatible as createGitHubCopilotOpenAICompatible } from "./sdk/copilot"
+import { createCopilotAutoModel } from "./sdk/copilot/auto-model"
 import { createXai } from "@ai-sdk/xai"
 import { createMistral } from "@ai-sdk/mistral"
 import { createGroq } from "@ai-sdk/groq"
@@ -207,10 +208,22 @@ export namespace Provider {
         options: {},
       }
     },
-    "github-copilot": async () => {
+    "github-copilot": async (input) => {
       return {
         autoload: false,
         async getModel(sdk: any, modelID: string, _options?: Record<string, any>) {
+          if (modelID === "auto") {
+            const models = Object.values(input.models).filter((m) => m.id !== "auto")
+            return createCopilotAutoModel({
+              models,
+              createModel(resolvedModelId: string) {
+                if (useLanguageModel(sdk)) return sdk.languageModel(resolvedModelId)
+                return shouldUseCopilotResponsesApi(resolvedModelId)
+                  ? sdk.responses(resolvedModelId)
+                  : sdk.chat(resolvedModelId)
+              },
+            })
+          }
           if (useLanguageModel(sdk)) return sdk.languageModel(modelID)
           return shouldUseCopilotResponsesApi(modelID) ? sdk.responses(modelID) : sdk.chat(modelID)
         },
@@ -1577,6 +1590,7 @@ export namespace Provider {
   export function sort<T extends { id: string }>(models: T[]) {
     return sortBy(
       models,
+      [(model) => (model.id === "auto" ? 0 : 1), "asc"],
       [(model) => priority.findIndex((filter) => model.id.includes(filter)), "desc"],
       [(model) => (model.id.includes("latest") ? 0 : 1), "asc"],
       [(model) => model.id, "desc"],

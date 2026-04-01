@@ -56,6 +56,31 @@ export async function CopilotAuthPlugin(input: PluginInput): Promise<Hooks> {
             // model.api.npm = claude ? "@ai-sdk/anthropic" : "@ai-sdk/github-copilot"
             model.api.npm = "@ai-sdk/github-copilot"
           }
+
+          // Add the "auto" virtual model for automatic model selection
+          provider.models["auto"] = {
+            id: "auto" as any,
+            providerID: "github-copilot" as any,
+            name: "Auto (Best for task)",
+            api: {
+              id: "auto",
+              url: baseURL ?? "https://api.githubcopilot.com",
+              npm: "@ai-sdk/github-copilot",
+            },
+            status: "active",
+            capabilities: {
+              temperature: true,
+              reasoning: true,
+              attachment: true,
+              toolcall: true,
+              input: { text: true, audio: false, image: true, video: false, pdf: false },
+              output: { text: true, audio: false, image: false, video: false, pdf: false },
+            },
+            cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+            limit: { context: 128000, output: 16384 },
+            options: {},
+            headers: {},
+          }
         }
 
         return {
