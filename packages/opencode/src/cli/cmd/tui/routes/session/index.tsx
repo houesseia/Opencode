@@ -27,6 +27,7 @@ import {
   type ScrollAcceleration,
   TextAttributes,
   RGBA,
+  type BorderSides,
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "@tui/component/prompt"
 import type { AssistantMessage, Part, ToolPart, UserMessage, TextPart, ReasoningPart } from "@opencode-ai/sdk/v2"
@@ -1616,6 +1617,8 @@ function GenericTool(props: ToolProps<any>) {
 function InlineTool(props: {
   icon: string
   iconColor?: RGBA
+  border?: boolean | BorderSides[] | undefined
+  borderColor?: RGBA | undefined
   complete: any
   pending: string
   spinner?: boolean
@@ -1657,6 +1660,8 @@ function InlineTool(props: {
     <box
       marginTop={margin()}
       paddingLeft={3}
+      border={props.border}
+      borderColor={props.borderColor}
       onMouseOver={() => props.onClick && setHover(true)}
       onMouseOut={() => setHover(false)}
       onMouseUp={() => {
@@ -1969,7 +1974,6 @@ function Task(props: ToolProps<typeof TaskTool>) {
   })
 
   const current = createMemo(() => tools().findLast((x) => (x.state as any).title))
-
   const isRunning = createMemo(() => props.part.state.status === "running")
 
   const duration = createMemo(() => {
@@ -1979,6 +1983,13 @@ function Task(props: ToolProps<typeof TaskTool>) {
     return assistant - first
   })
 
+  const color = createMemo(() => {
+    const name = props.input.subagent_type
+    if (!name) return
+    if (!sync.data.agent.some((x) => x.name === name && !x.hidden)) return
+    return local.agent.color(name)
+  })
+  
   const content = createMemo(() => {
     if (!props.input.description) return ""
     let content = [`${Locale.titlecase(props.input.subagent_type ?? "General")} Task — ${props.input.description}`]
@@ -2003,6 +2014,8 @@ function Task(props: ToolProps<typeof TaskTool>) {
       complete={props.input.description}
       pending="Delegating..."
       part={props.part}
+      border={["left"]}
+      borderColor={color()}
       onClick={() => {
         if (props.metadata.sessionId) {
           navigate({ type: "session", sessionID: props.metadata.sessionId })
