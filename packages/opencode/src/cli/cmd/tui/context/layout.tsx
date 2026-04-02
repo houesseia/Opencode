@@ -139,7 +139,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
     const kv = useKV()
     const [store, setStore] = createStore({
       layouts: BUILTIN_LAYOUTS,
-      active: kv.get("layout_mode", (sync.data.config.tui as any)?.layout ?? "default") as string,
+      active: kv.get("layout_mode", ((sync.data.config as any).tui as any)?.layout ?? "default") as string,
       ready: false,
     })
 
