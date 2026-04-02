@@ -9,7 +9,7 @@ import { createSdk, modKey, resolveDirectory, serverUrl } from "./utils"
 import {
   dropdownMenuTriggerSelector,
   dropdownMenuContentSelector,
-  projectSwitchSelector,
+  projectRowSelector,
   projectMenuTriggerSelector,
   projectCloseMenuSelector,
   projectWorkspacesToggleSelector,
@@ -956,40 +956,28 @@ export async function openStatusPopover(page: Page) {
   return { rightSection, popoverBody }
 }
 
+// New sidebar uses context menus instead of popover menus for projects
+// This function opens the context menu by clicking the menu button on the project row
 export async function openProjectMenu(page: Page, projectSlug: string) {
   await openSidebar(page)
-  const item = page.locator(projectSwitchSelector(projectSlug)).first()
-  await expect(item).toBeVisible()
-  await item.hover()
-
-  const trigger = page.locator(projectMenuTriggerSelector(projectSlug)).first()
-  await expect(trigger).toHaveCount(1)
-  await expect(trigger).toBeVisible()
+  
+  // Use the new project row selector
+  const projectRow = page.locator(projectRowSelector(projectSlug)).first()
+  await expect(projectRow).toBeVisible()
+  
+  // Hover over the project row to make the menu button visible
+  await projectRow.hover()
+  
+  // Look for the menu trigger button and click it
+  const menuTrigger = page.locator(projectMenuTriggerSelector(projectSlug)).first()
+  await expect(menuTrigger).toBeVisible({ timeout: 1000 })
+  await menuTrigger.click()
 
   const menu = page
     .locator(dropdownMenuContentSelector)
     .filter({ has: page.locator(projectCloseMenuSelector(projectSlug)) })
     .first()
   const close = menu.locator(projectCloseMenuSelector(projectSlug)).first()
-
-  const clicked = await trigger
-    .click({ force: true, timeout: 1500 })
-    .then(() => true)
-    .catch(() => false)
-
-  if (clicked) {
-    const opened = await menu
-      .waitFor({ state: "visible", timeout: 1500 })
-      .then(() => true)
-      .catch(() => false)
-    if (opened) {
-      await expect(close).toBeVisible()
-      return menu
-    }
-  }
-
-  await trigger.focus()
-  await page.keyboard.press("Enter")
 
   const opened = await menu
     .waitFor({ state: "visible", timeout: 1500 })
