@@ -26,8 +26,9 @@ export function Dialog(
 
   return (
     <box
-      onMouseDown={() => {
-        dismiss = !!renderer.getSelection()
+      onMouseDown={(e) => {
+        renderer.clearSelection()
+        dismiss = e.button !== MouseButton.LEFT
       }}
       onMouseUp={() => {
         if (dismiss) {
