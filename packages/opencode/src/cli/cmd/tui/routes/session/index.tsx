@@ -1033,7 +1033,13 @@ export function Session() {
       }}
     >
       <box flexDirection="row">
-        <box flexGrow={1} paddingBottom={layout().containerPaddingBottom} paddingLeft={layout().containerPaddingLeft} paddingRight={layout().containerPaddingRight} gap={layout().containerGap}>
+        <box
+          flexGrow={1}
+          paddingBottom={layout().containerPaddingBottom}
+          paddingLeft={layout().containerPaddingLeft}
+          paddingRight={layout().containerPaddingRight}
+          gap={layout().containerGap}
+        >
           <Show when={session()}>
             <scrollbox
               ref={(r) => (scroll = r)}
@@ -1446,7 +1452,14 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
   const { theme, syntax } = useTheme()
   return (
     <Show when={props.part.text.trim()}>
-      <box id={"text-" + props.part.id} paddingLeft={ctx.layout().textIndent} paddingTop={ctx.layout().assistantMessagePaddingTop} paddingBottom={ctx.layout().assistantMessagePaddingBottom} marginTop={ctx.layout().toolMarginTop} flexShrink={0}>
+      <box
+        id={"text-" + props.part.id}
+        paddingLeft={ctx.layout().textIndent}
+        paddingTop={ctx.layout().assistantMessagePaddingTop}
+        paddingBottom={ctx.layout().assistantMessagePaddingBottom}
+        marginTop={ctx.layout().toolMarginTop}
+        flexShrink={0}
+      >
         <Switch>
           <Match when={Flag.OPENCODE_EXPERIMENTAL_MARKDOWN}>
             <markdown

@@ -1123,17 +1123,17 @@ export function Prompt(props: PromptProps) {
           <Show
             when={status().type !== "idle"}
             fallback={
-              layout.current.showInputAgentInfo
-                ? (props.hint ?? <text />)
-                : (
-                    <box flexDirection="row" gap={1}>
-                      <text fg={local.agent.color(local.agent.current().name)}>
-                        {Locale.titlecase(local.agent.current().name)}
-                      </text>
-                      <text fg={theme.text}>{local.model.parsed().model}</text>
-                      <text fg={theme.textMuted}>{local.model.parsed().provider}</text>
-                    </box>
-                  )
+              layout.current.showInputAgentInfo ? (
+                (props.hint ?? <text />)
+              ) : (
+                <box flexDirection="row" gap={1}>
+                  <text fg={local.agent.color(local.agent.current().name)}>
+                    {Locale.titlecase(local.agent.current().name)}
+                  </text>
+                  <text fg={theme.text}>{local.model.parsed().model}</text>
+                  <text fg={theme.textMuted}>{local.model.parsed().provider}</text>
+                </box>
+              )
             }
           >
             <box
