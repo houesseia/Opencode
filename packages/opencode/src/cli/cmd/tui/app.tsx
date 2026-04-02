@@ -38,6 +38,8 @@ import { DialogSessionList } from "@tui/component/dialog-session-list"
 import { DialogWorkspaceList } from "@tui/component/dialog-workspace-list"
 import { KeybindProvider, useKeybind } from "@tui/context/keybind"
 import { ThemeProvider, useTheme } from "@tui/context/theme"
+import { LayoutProvider } from "@tui/context/layout"
+import { DialogLayoutList } from "@tui/component/dialog-layout-list"
 import { Home } from "@tui/routes/home"
 import { Session } from "@tui/routes/session"
 import { PromptHistoryProvider } from "./component/prompt/history"
@@ -214,7 +216,8 @@ export function tui(input: {
                       >
                         <SyncProvider>
                           <ThemeProvider mode={mode}>
-                            <LocalProvider>
+                            <LayoutProvider>
+                              <LocalProvider>
                               <KeybindProvider>
                                 <PromptStashProvider>
                                   <DialogProvider>
@@ -230,7 +233,8 @@ export function tui(input: {
                                   </DialogProvider>
                                 </PromptStashProvider>
                               </KeybindProvider>
-                            </LocalProvider>
+                              </LocalProvider>
+                            </LayoutProvider>
                           </ThemeProvider>
                         </SyncProvider>
                       </SDKProvider>
@@ -650,6 +654,17 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
       },
       onSelect: () => {
         dialog.replace(() => <DialogThemeList />)
+      },
+      category: "System",
+    },
+    {
+      title: "Switch layout",
+      value: "layout.switch",
+      slash: {
+        name: "layout",
+      },
+      onSelect: () => {
+        dialog.replace(() => <DialogLayoutList />)
       },
       category: "System",
     },
