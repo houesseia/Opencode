@@ -286,6 +286,9 @@ async function seedStorage(
       prompt: {
         enabled: true,
       },
+      workspace: {
+        enabled: true,
+      },
       terminal: {
         enabled: true,
         terminals: {},
