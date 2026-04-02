@@ -52,9 +52,11 @@ import { IconButton } from "./icon-button"
 import { TextShimmer } from "./text-shimmer"
 import { AnimatedCountList } from "./tool-count-summary"
 import { ToolStatusTitle } from "./tool-status-title"
+import { ToolFile } from "./tool-file"
 import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
 import { attached, inline, kind } from "./message-file"
+import { splitCodeText, type FileRef } from "./markdown-file-ref"
 
 function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
@@ -259,6 +261,36 @@ function relativizeProjectPath(path: string, directory?: string) {
 function getDirectory(path: string | undefined) {
   const data = useData()
   return relativizeProjectPath(_getDirectory(path), data.directory)
+}
+
+function openProjectFile(
+  path: string | undefined,
+  directory: string,
+  openFilePath?: (input: FileRef) => void,
+  line?: number,
+) {
+  if (!path) return
+  const file = relativizeProjectPath(path, directory).replace(/^\//, "")
+  if (!file) return
+  openFilePath?.({ path: file, line })
+}
+
+function LinkText(props: { text: string }) {
+  const data = useData()
+  const parts = createMemo(() => splitCodeText(props.text, data.directory))
+
+  return (
+    <For each={parts()}>
+      {(part) => {
+        if (!part.file || !data.openFilePath) return part.text
+        return (
+          <button type="button" class="file-link" onClick={() => data.openFilePath?.(part.file!)}>
+            {part.text}
+          </button>
+        )
+      }}
+    </For>
+  )
 }
 
 import type { IconProps } from "./icon"
@@ -1198,7 +1230,12 @@ export const ToolRegistry = {
   render: getTool,
 }
 
-function ToolFileAccordion(props: { path: string; actions?: JSX.Element; children: JSX.Element }) {
+function ToolFileAccordion(props: {
+  path: string
+  actions?: JSX.Element
+  children: JSX.Element
+  onPathClick?: () => void
+}) {
   const value = createMemo(() => props.path || "tool-file")
 
   return (
@@ -1212,15 +1249,11 @@ function ToolFileAccordion(props: { path: string; actions?: JSX.Element; childre
         <StickyAccordionHeader>
           <Accordion.Trigger>
             <div data-slot="apply-patch-trigger-content">
-              <div data-slot="apply-patch-file-info">
-                <FileIcon node={{ path: props.path, type: "file" }} />
-                <div data-slot="apply-patch-file-name-container">
-                  <Show when={props.path.includes("/")}>
-                    <span data-slot="apply-patch-directory">{`\u202A${getDirectory(props.path)}\u202C`}</span>
-                  </Show>
-                  <span data-slot="apply-patch-filename">{getFilename(props.path)}</span>
-                </div>
-              </div>
+              <ToolFile
+                path={props.path}
+                dir={props.path.includes("/") ? getDirectory(props.path) : undefined}
+                onClick={props.onPathClick}
+              />
               <div data-slot="apply-patch-trigger-actions">
                 {props.actions}
                 <Icon name="chevron-grabber-vertical" size="small" />
@@ -1784,7 +1817,9 @@ ToolRegistry.register({
           </div>
           <div data-slot="bash-scroll" data-scrollable>
             <pre data-slot="bash-pre">
-              <code>{text()}</code>
+              <code>
+                <LinkText text={text()} />
+              </code>
             </pre>
           </div>
         </div>
@@ -1796,6 +1831,7 @@ ToolRegistry.register({
 ToolRegistry.register({
   name: "edit",
   render(props) {
+    const data = useData()
     const i18n = useI18n()
     const fileComponent = useFileComponent()
     const diagnostics = createMemo(() => getDiagnostics(props.metadata.diagnostics, props.input.filePath))
@@ -1836,6 +1872,7 @@ ToolRegistry.register({
           <Show when={path()}>
             <ToolFileAccordion
               path={path()}
+              onPathClick={() => openProjectFile(path(), data.directory, data.openFilePath)}
               actions={
                 <Show when={!pending() && props.metadata.filediff}>
                   <DiffChanges changes={props.metadata.filediff!} />
@@ -1868,6 +1905,7 @@ ToolRegistry.register({
 ToolRegistry.register({
   name: "write",
   render(props) {
+    const data = useData()
     const i18n = useI18n()
     const fileComponent = useFileComponent()
     const diagnostics = createMemo(() => getDiagnostics(props.metadata.diagnostics, props.input.filePath))
@@ -1902,7 +1940,10 @@ ToolRegistry.register({
           }
         >
           <Show when={props.input.content && path()}>
-            <ToolFileAccordion path={path()}>
+            <ToolFileAccordion
+              path={path()}
+              onPathClick={() => openProjectFile(path(), data.directory, data.openFilePath)}
+            >
               <div data-component="write-content">
                 <Dynamic
                   component={fileComponent}
@@ -1939,6 +1980,7 @@ interface ApplyPatchFile {
 ToolRegistry.register({
   name: "apply_patch",
   render(props) {
+    const data = useData()
     const i18n = useI18n()
     const fileComponent = useFileComponent()
     const files = createMemo(() => (props.metadata.files ?? []) as ApplyPatchFile[])
@@ -2009,15 +2051,11 @@ ToolRegistry.register({
                           <StickyAccordionHeader>
                             <Accordion.Trigger>
                               <div data-slot="apply-patch-trigger-content">
-                                <div data-slot="apply-patch-file-info">
-                                  <FileIcon node={{ path: file.relativePath, type: "file" }} />
-                                  <div data-slot="apply-patch-file-name-container">
-                                    <Show when={file.relativePath.includes("/")}>
-                                      <span data-slot="apply-patch-directory">{`\u202A${getDirectory(file.relativePath)}\u202C`}</span>
-                                    </Show>
-                                    <span data-slot="apply-patch-filename">{getFilename(file.relativePath)}</span>
-                                  </div>
-                                </div>
+                                <ToolFile
+                                  path={file.relativePath}
+                                  dir={file.relativePath.includes("/") ? getDirectory(file.relativePath) : undefined}
+                                  onClick={() => openProjectFile(file.relativePath, data.directory, data.openFilePath)}
+                                />
                                 <div data-slot="apply-patch-trigger-actions">
                                   <Switch>
                                     <Match when={file.type === "add"}>
@@ -2098,6 +2136,7 @@ ToolRegistry.register({
           >
             <ToolFileAccordion
               path={single()!.relativePath}
+              onPathClick={() => openProjectFile(single()!.relativePath, data.directory, data.openFilePath)}
               actions={
                 <Switch>
                   <Match when={single()!.type === "add"}>

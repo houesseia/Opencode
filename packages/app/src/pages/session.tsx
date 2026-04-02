@@ -57,6 +57,7 @@ import { SessionSidePanel } from "@/pages/session/session-side-panel"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useSessionCommands } from "@/pages/session/use-session-commands"
 import { useSessionHashScroll } from "@/pages/session/use-session-hash-scroll"
+import { useSessionOpenFile } from "@/pages/session/use-session-open-file"
 import { Identifier } from "@/utils/id"
 import { Persist, persisted } from "@/utils/persist"
 import { extractPromptFromParts } from "@/utils/prompt"
@@ -958,12 +959,23 @@ export default function Page() {
 
   const openReviewFile = createOpenReviewFile({
     showAllFiles,
+    openReviewPanel,
     tabForPath: file.tab,
     openTab: tabs().open,
     setActive: tabs().setActive,
+    getFile: file.get,
+    setSelectedLines: file.setSelectedLines,
+    onLineError: ({ path, line, max }) => {
+      showToast({
+        variant: "default",
+        title: "Line unavailable",
+        description: `${path}:${line} is out of range, opened line ${max} instead.`,
+      })
+    },
     loadFile: file.load,
   })
 
+  useSessionOpenFile(openReviewFile)
   const changesOptions = ["session", "turn"] as const
   const changesOptionsList = [...changesOptions]
 
