@@ -48,6 +48,7 @@ import { Agent } from "../agent/agent"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 import { ContextUsageTool } from "./context"
+import { NewSessionTool } from "./new-session"
 
 export namespace ToolRegistry {
   const log = Log.create({ service: "tool.registry" })
@@ -173,6 +174,7 @@ export namespace ToolRegistry {
           const cfg = yield* config.get()
           const questionEnabled =
             ["app", "cli", "desktop"].includes(Flag.OPENCODE_CLIENT) || Flag.OPENCODE_ENABLE_QUESTION_TOOL
+          const tui = ["app", "cli", "desktop"].includes(Flag.OPENCODE_CLIENT)
 
           const tool = yield* Effect.all({
             invalid: Tool.init(InvalidTool),
@@ -193,6 +195,7 @@ export namespace ToolRegistry {
             lsp: Tool.init(lsptool),
             plan: Tool.init(plan),
             context: Tool.init(ContextUsageTool),
+            session: Tool.init(NewSessionTool),
           })
 
           return {
@@ -210,6 +213,7 @@ export namespace ToolRegistry {
               tool.fetch,
               tool.todo,
               tool.context,
+              ...(tui ? [tool.session] : []),
               tool.search,
               tool.code,
               tool.skill,
