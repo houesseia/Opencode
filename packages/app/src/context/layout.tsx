@@ -41,6 +41,7 @@ type SessionTabs = {
 type SessionView = {
   scroll: Record<string, SessionScroll>
   reviewOpen?: string[]
+  reviewChanges?: "session" | "turn"
   pendingMessage?: string
   pendingMessageAt?: number
 }
@@ -808,6 +809,7 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
           },
           review: {
             open: createMemo(() => s().reviewOpen ?? []),
+            changes: createMemo(() => s().reviewChanges ?? "session"),
             setOpen(open: string[]) {
               const session = key()
               const next = Array.from(new Set(open))
@@ -868,6 +870,20 @@ export const { use: useLayout, provider: LayoutProvider } = createSimpleContext(
               }
 
               this.closePath(path)
+            },
+            setChanges(changes: "session" | "turn") {
+              const session = key()
+              const current = store.sessionView[session]
+              if (!current) {
+                setStore("sessionView", session, {
+                  scroll: {},
+                  reviewChanges: changes,
+                })
+                return
+              }
+
+              if (current.reviewChanges === changes) return
+              setStore("sessionView", session, "reviewChanges", changes)
             },
           },
         }
