@@ -11,6 +11,7 @@ import { Instance } from "../project/instance"
 import { assertExternalDirectory } from "./external-directory"
 import { Instruction } from "../session/instruction"
 import { Filesystem } from "../util/filesystem"
+import { convertOfficeToMarkdown, isOfficeDocumentPath } from "../util/markitdown"
 
 const DEFAULT_READ_LIMIT = 2000
 const MAX_LINE_LENGTH = 2000
@@ -144,6 +145,33 @@ export const ReadTool = Tool.define("read", {
       }
     }
 
+    if (isOfficeDocumentPath(filepath)) {
+      const converted = await convertOfficeToMarkdown(filepath, { abort: ctx.abort })
+      const rendered = renderTextOutput(converted, offsetAndLimit(params))
+
+      let output = [`<path>${filepath}</path>`, `<type>file</type>`, "<content>"].join("\n")
+      output += rendered.content
+      output += rendered.footer
+      output += "\n</content>"
+
+      LSP.touchFile(filepath, false)
+      await FileTime.read(ctx.sessionID, filepath)
+
+      if (instructions.length > 0) {
+        output += `\n\n<system-reminder>\n${instructions.map((i) => i.content).join("\n\n")}\n</system-reminder>`
+      }
+
+      return {
+        title,
+        output,
+        metadata: {
+          preview: rendered.preview,
+          truncated: rendered.truncated,
+          loaded: instructions.map((i) => i.filepath),
+        },
+      }
+    }
+
     const isBinary = await isBinaryFile(filepath, Number(stat.size))
     if (isBinary) throw new Error(`Cannot read binary file: ${filepath}`)
 
@@ -234,6 +262,76 @@ export const ReadTool = Tool.define("read", {
     }
   },
 })
+
+function offsetAndLimit(params: { offset?: number; limit?: number }) {
+  return {
+    offset: params.offset ?? 1,
+    limit: params.limit ?? DEFAULT_READ_LIMIT,
+  }
+}
+
+function renderTextOutput(text: string, options: { offset: number; limit: number }) {
+  const normalized = text.replace(/\r\n/g, "\n")
+  const allLines = normalized.length === 0 ? [] : normalized.split("\n")
+  if (normalized.endsWith("\n") && allLines.length > 0 && allLines[allLines.length - 1] === "") {
+    allLines.pop()
+  }
+
+  const totalLines = allLines.length
+  const offset = options.offset
+  const limit = options.limit
+  if (totalLines < offset && !(totalLines === 0 && offset === 1)) {
+    throw new Error(`Offset ${offset} is out of range for this file (${totalLines} lines)`)
+  }
+
+  const start = offset - 1
+  const raw: string[] = []
+  let bytes = 0
+  let truncatedByBytes = false
+  let hasMoreLines = false
+
+  for (let i = start; i < totalLines; i++) {
+    if (raw.length >= limit) {
+      hasMoreLines = true
+      break
+    }
+
+    const textLine = allLines[i]
+    const line =
+      textLine.length > MAX_LINE_LENGTH ? textLine.substring(0, MAX_LINE_LENGTH) + MAX_LINE_SUFFIX : textLine
+    const size = Buffer.byteLength(line, "utf-8") + (raw.length > 0 ? 1 : 0)
+    if (bytes + size > MAX_BYTES) {
+      truncatedByBytes = true
+      hasMoreLines = true
+      break
+    }
+
+    raw.push(line)
+    bytes += size
+  }
+
+  const content = raw.map((line, index) => `${index + offset}: ${line}`).join("\n")
+  const preview = raw.slice(0, 20).join("\n")
+  const lastReadLine = offset + raw.length - 1
+  const nextOffset = lastReadLine + 1
+  const truncated = hasMoreLines || truncatedByBytes
+
+  let footer = ""
+  if (truncatedByBytes) {
+    footer += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${offset}-${lastReadLine}. Use offset=${nextOffset} to continue.)`
+  } else if (hasMoreLines) {
+    footer += `\n\n(Showing lines ${offset}-${lastReadLine} of ${totalLines}. Use offset=${nextOffset} to continue.)`
+  } else {
+    footer += `\n\n(End of file - total ${totalLines} lines)`
+  }
+
+  return {
+    content,
+    footer,
+    preview,
+    truncated,
+  }
+}
 
 async function isBinaryFile(filepath: string, fileSize: number): Promise<boolean> {
   const ext = path.extname(filepath).toLowerCase()
