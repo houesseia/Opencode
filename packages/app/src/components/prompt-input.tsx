@@ -25,6 +25,7 @@ import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Select } from "@opencode-ai/ui/select"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ModelSelectorPopover } from "@/components/dialog-select-model"
 import { useProviders } from "@/hooks/use-providers"
@@ -59,6 +60,7 @@ import { ImagePreview } from "@opencode-ai/ui/image-preview"
 interface PromptInputProps {
   class?: string
   ref?: (el: HTMLDivElement) => void
+  reverting: boolean
   newSessionWorktree?: string
   onNewSessionWorktreeReset?: () => void
   edit?: { id: string; prompt: Prompt; context: FollowupDraft["context"] }
@@ -244,6 +246,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   )
   const working = createMemo(() => status()?.type !== "idle")
   const tip = () => {
+    if (props.reverting) {
+      return (
+        <div class="flex items-center gap-2">
+          <span>
+            {language.t("common.loading")}
+            {language.t("common.loading.ellipsis")}
+          </span>
+        </div>
+      )
+    }
+
     if (working()) {
       return (
         <div class="flex items-center gap-2">
@@ -1080,6 +1093,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     commentCount,
     autoAccept: () => accepting(),
     mode: () => store.mode,
+    reverting: () => props.reverting,
     working,
     editor: () => editorRef,
     queueScroll,
@@ -1244,6 +1258,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
       if (event.repeat) return
+      if (props.reverting) return
       if (
         working() &&
         prompt
@@ -1398,18 +1413,38 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
 
             <div class="flex items-center gap-1 pointer-events-auto">
-              <Tooltip placement="top" inactive={!prompt.dirty() && !working()} value={tip()}>
-                <IconButton
-                  data-action="prompt-submit"
-                  type="submit"
-                  disabled={store.mode !== "normal" || (!prompt.dirty() && !working() && commentCount() === 0)}
-                  tabIndex={store.mode === "normal" ? undefined : -1}
-                  icon={working() ? "stop" : "arrow-up"}
-                  variant="primary"
-                  class="size-8"
-                  style={buttons()}
-                  aria-label={working() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
-                />
+              <Tooltip placement="top" inactive={!props.reverting && !prompt.dirty() && !working()} value={tip()}>
+                <Show
+                  when={props.reverting}
+                  fallback={
+                    <IconButton
+                      data-action="prompt-submit"
+                      type="submit"
+                      disabled={store.mode !== "normal" || (!prompt.dirty() && !working() && commentCount() === 0)}
+                      tabIndex={store.mode === "normal" ? undefined : -1}
+                      icon={working() ? "stop" : "arrow-up"}
+                      variant="primary"
+                      class="size-8"
+                      style={buttons()}
+                      aria-label={working() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                    />
+                  }
+                >
+                  <Button
+                    data-action="prompt-submit"
+                    type="button"
+                    variant="primary"
+                    class="relative size-8 p-0"
+                    disabled
+                    style={buttons()}
+                    aria-label={`${language.t("common.loading")}${language.t("common.loading.ellipsis")}`}
+                  >
+                    <Icon name="arrow-up" class="opacity-0" />
+                    <div class="absolute inset-0 flex items-center justify-center">
+                      <Spinner class="size-3.5" />
+                    </div>
+                  </Button>
+                </Show>
               </Tooltip>
             </div>
           </div>
