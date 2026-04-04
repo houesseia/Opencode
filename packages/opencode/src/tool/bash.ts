@@ -17,7 +17,7 @@ import { Shell } from "@/shell/shell"
 import { BashArity } from "@/permission/arity"
 import { Truncate } from "./truncate"
 import { Plugin } from "@/plugin"
-import { Cause, Effect, Exit, Stream } from "effect"
+import { Cause, Effect, Exit, Stream, Fiber } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import * as CrossSpawnSpawner from "@/effect/cross-spawn-spawner"
 
@@ -341,16 +341,42 @@ async function run(
     Effect.gen(function* () {
       const handle = yield* spawner.spawn(cmd(input.shell, input.name, input.command, input.cwd, input.env))
 
-      yield* Effect.forkScoped(
+      let lastUpdate = 0
+      let timeoutId: any = null
+
+      const flush = () => {
+        if (timeoutId) {
+          clearTimeout(timeoutId)
+          timeoutId = null
+        }
+        lastUpdate = Date.now()
+        ctx.metadata({
+          metadata: {
+            output: preview(output),
+            description: input.description,
+          },
+        })
+      }
+
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (timeoutId) {
+            clearTimeout(timeoutId)
+            timeoutId = null
+          }
+        }),
+      )
+
+      const streamFiber = yield* Effect.forkScoped(
         Stream.runForEach(Stream.decodeText(handle.all), (chunk) =>
           Effect.sync(() => {
             output += chunk
-            ctx.metadata({
-              metadata: {
-                output: preview(output),
-                description: input.description,
-              },
-            })
+            const now = Date.now()
+            if (now - lastUpdate > 250) {
+              flush()
+            } else if (!timeoutId) {
+              timeoutId = setTimeout(flush, 250)
+            }
           }),
         ),
       )
@@ -373,10 +399,11 @@ async function run(
       if (exit.kind === "abort") {
         aborted = true
         yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
-      }
-      if (exit.kind === "timeout") {
+      } else if (exit.kind === "timeout") {
         expired = true
         yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
+      } else {
+        yield* Fiber.join(streamFiber).pipe(Effect.ignore)
       }
 
       return exit.kind === "exit" ? exit.code : null
