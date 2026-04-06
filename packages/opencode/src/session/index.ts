@@ -229,6 +229,43 @@ export namespace Session {
         error: MessageV2.Assistant.shape.error,
       }),
     ),
+    SubagentStarted: BusEvent.define(
+      "session.subagent.started",
+      z.object({
+        sessionID: SessionID.zod,
+        parentID: SessionID.zod,
+        agent: z.string(),
+        description: z.string(),
+        model: z.object({
+          modelID: ModelID.zod,
+          providerID: ProviderID.zod,
+        }),
+        time: z.object({ start: z.number() }),
+      }),
+    ),
+    SubagentStopped: BusEvent.define(
+      "session.subagent.stopped",
+      z.object({
+        sessionID: SessionID.zod,
+        parentID: SessionID.zod,
+        agent: z.string(),
+        description: z.string(),
+        model: z.object({
+          modelID: ModelID.zod,
+          providerID: ProviderID.zod,
+        }),
+        time: z.object({ start: z.number(), end: z.number() }),
+        tokens: z.object({
+          input: z.number(),
+          output: z.number(),
+          reasoning: z.number(),
+          cache: z.object({ read: z.number(), write: z.number() }),
+        }),
+        cost: z.number(),
+        status: z.enum(["completed", "cancelled", "failed"]),
+        error: z.string().optional(),
+      }),
+    ),
   }
 
   export function plan(input: { slug: string; time: { created: number } }) {
