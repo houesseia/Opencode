@@ -48,11 +48,13 @@ import { z } from "zod"
 import { LoadAPIKeyError } from "ai"
 import type { AssistantMessage, Event, OpencodeClient, SessionMessageResponse, ToolPart } from "@opencode-ai/sdk/v2"
 import { applyPatch } from "diff"
+import { Instance } from "@/project/instance"
 
 type ModeOption = { id: string; name: string; description?: string }
 type ModelOption = { modelId: string; name: string }
 
 const DEFAULT_VARIANT_VALUE = "default"
+const pickMode = (modes: ModeOption[], value: string) => modes.find((mode) => mode.id === value || mode.name === value)
 
 export namespace ACP {
   const log = Log.create({ service: "acp-agent" })
@@ -1151,7 +1153,7 @@ export namespace ACP {
       return agents
         .filter((agent) => agent.mode !== "subagent" && !agent.hidden)
         .map((agent) => ({
-          id: agent.name,
+          id: agent.id,
           name: agent.name,
           description: agent.description,
         }))
@@ -1166,9 +1168,11 @@ export namespace ACP {
         this.sessionManager.get(sessionId).modeId ||
         (await (async () => {
           if (!availableModes.length) return undefined
-          const defaultAgentName = await AgentModule.defaultAgent()
-          const resolvedModeId =
-            availableModes.find((mode) => mode.name === defaultAgentName)?.id ?? availableModes[0].id
+          const defaultAgentName = await Instance.provide({
+            directory,
+            fn: () => AgentModule.defaultAgent(),
+          })
+          const resolvedModeId = pickMode(availableModes, defaultAgentName)?.id ?? availableModes[0].id
           this.sessionManager.setMode(sessionId, resolvedModeId)
           return resolvedModeId
         })())
@@ -1367,7 +1371,16 @@ export namespace ACP {
       if (!current) {
         this.sessionManager.setModel(session.id, model)
       }
-      const agent = session.modeId ?? (await AgentModule.defaultAgent())
+      const agent =
+        session.modeId ??
+        (await Instance.provide({
+          directory,
+          fn: async () => {
+            const mode = await this.loadAvailableModes(directory)
+            if (!mode.length) return await AgentModule.defaultAgent()
+            return pickMode(mode, await AgentModule.defaultAgent())?.id ?? mode[0].id
+          },
+        }))
 
       const parts: Array<
         | { type: "text"; text: string; synthetic?: boolean; ignored?: boolean }
