@@ -98,11 +98,22 @@ export namespace ToolRegistry {
                     worktree: ctx.worktree,
                   } as unknown as PluginToolContext
                   const result = await def.execute(args as any, pluginCtx)
-                  const out = await Truncate.output(result, {}, initCtx?.agent)
+
+                  const isString = typeof result === "string"
+                  const output = isString ? result : result.output
+
+                  const truncated = await Truncate.output(output, {}, initCtx?.agent)
+                  const title = isString ? "" : (result.title ?? "")
+                  const metadata = {
+                    ...(isString ? {} : (result.metadata ?? {})),
+                    truncated: truncated.truncated,
+                    outputPath: truncated.truncated ? truncated.outputPath : undefined,
+                  }
+
                   return {
-                    title: "",
-                    output: out.truncated ? out.content : result,
-                    metadata: { truncated: out.truncated, outputPath: out.truncated ? out.outputPath : undefined },
+                    title,
+                    metadata,
+                    output: truncated.truncated ? truncated.content : output,
                   }
                 },
               }),
