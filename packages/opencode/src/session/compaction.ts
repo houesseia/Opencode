@@ -19,9 +19,63 @@ import { Effect, Layer, ServiceMap } from "effect"
 import { makeRuntime } from "@/effect/run-service"
 import { InstanceState } from "@/effect/instance-state"
 import { isOverflow as overflow } from "./overflow"
+import { SessionCompactionPolicy } from "./compaction-policy"
 
 export namespace SessionCompaction {
   const log = Log.create({ service: "session.compaction" })
+
+  const COMPACTION_MAX_RETRIES = 2
+  const PTL_KEEP_RECENT_TURNS = 5
+  const COMPACTION_MAX_OUTPUT_TOKENS = 20_000
+  const POST_COMPACT_TOKEN_BUDGET = 50_000
+  const POST_COMPACT_MAX_ATTACHMENTS = 5
+  const POST_COMPACT_MAX_FILE_TOKENS = 5_000
+
+  // Marks all completed tool parts as compacted and strips attachments.
+  // Operates on cloned messages — originals are never mutated.
+  const compactTools = (msgs: MessageV2.WithParts[]) =>
+    msgs.map((msg) => ({
+      ...msg,
+      parts: msg.parts.map((part) =>
+        part.type === "tool" && part.state.status === "completed" && !part.state.time.compacted
+          ? {
+              ...part,
+              state: {
+                ...part.state,
+                time: { ...part.state.time, compacted: Date.now() },
+                attachments: [],
+              },
+            }
+          : part,
+      ),
+    }))
+
+  // Keeps only the last N user turns worth of messages.
+  const keepRecent = (msgs: MessageV2.WithParts[], turns: number) => {
+    let seen = 0
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].info.role === "user") seen++
+      if (seen >= turns) return msgs.slice(i)
+    }
+    return msgs
+  }
+
+  const collectAttachments = (msgs: MessageV2.WithParts[]): MessageV2.FilePart[] => {
+    const result: MessageV2.FilePart[] = []
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      for (const part of msgs[i].parts) {
+        if (part.type !== "tool" || part.state.status !== "completed") continue
+        if (part.state.time.compacted) continue
+        for (const att of part.state.attachments ?? []) {
+          if (MessageV2.isMedia(att.mime)) continue
+          if (att.mime !== "application/x-directory" && !att.mime.startsWith("text/")) continue
+          if (result.length >= POST_COMPACT_MAX_ATTACHMENTS) return result
+          result.push(att)
+        }
+      }
+    }
+    return result
+  }
 
   export const Event = {
     Compacted: BusEvent.define(
@@ -70,6 +124,7 @@ export namespace SessionCompaction {
     | Plugin.Service
     | SessionProcessor.Service
     | Provider.Service
+    | SessionCompactionPolicy.Service
   > = Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -80,6 +135,7 @@ export namespace SessionCompaction {
       const plugin = yield* Plugin.Service
       const processors = yield* SessionProcessor.Service
       const provider = yield* Provider.Service
+      const policy = yield* SessionCompactionPolicy.Service
 
       const isOverflow = Effect.fn("SessionCompaction.isOverflow")(function* (input: {
         tokens: MessageV2.Assistant["tokens"]
@@ -194,6 +250,7 @@ Respond in the same language as the user's messages in the conversation.
 
 When constructing the summary, try to stick to this template:
 ---
+
 ## Goal
 
 [What goal(s) is the user trying to accomplish?]
@@ -217,72 +274,125 @@ When constructing the summary, try to stick to this template:
 ---`
 
         const prompt = compacting.prompt ?? [defaultPrompt, ...compacting.context].join("\n\n")
-        const msgs = structuredClone(messages)
-        yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
-        const modelMessages = yield* MessageV2.toModelMessagesEffect(msgs, model, { stripMedia: true })
         const ctx = yield* InstanceState.context
-        const msg: MessageV2.Assistant = {
-          id: MessageID.ascending(),
-          role: "assistant",
-          parentID: input.parentID,
-          sessionID: input.sessionID,
-          mode: "compaction",
-          agent: "compaction",
-          variant: userMessage.variant,
-          summary: true,
-          path: {
-            cwd: ctx.directory,
-            root: ctx.worktree,
-          },
-          cost: 0,
-          tokens: {
-            output: 0,
-            input: 0,
-            reasoning: 0,
-            cache: { read: 0, write: 0 },
-          },
-          modelID: model.id,
-          providerID: model.providerID,
-          time: {
-            created: Date.now(),
-          },
-        }
-        yield* session.updateMessage(msg)
-        const processor = yield* processors.create({
-          assistantMessage: msg,
-          sessionID: input.sessionID,
-          model,
-        })
-        const result = yield* processor
-          .process({
-            user: userMessage,
-            agent,
+        const cfg = yield* config.get()
+
+        const maxRetries = (cfg.compaction?.max_retries as number | undefined) ?? COMPACTION_MAX_RETRIES
+        let exhausted = true
+        let finalResult: "continue" | "stop" = "stop"
+        let processor: SessionProcessor.Handle | undefined
+        let strategy: "full" | "compact-tools" | "recent-turns" = "full"
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          const attemptMessages =
+            attempt === 0 ? messages
+            : attempt === 1 ? compactTools(messages)
+            : keepRecent(compactTools(messages), PTL_KEEP_RECENT_TURNS)
+
+          strategy = attempt === 0 ? "full" : attempt === 1 ? "compact-tools" : "recent-turns"
+
+          const clonedMsgs = structuredClone(attemptMessages)
+          yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: clonedMsgs })
+          const modelMessages = yield* Effect.promise(() =>
+            MessageV2.toModelMessages(clonedMsgs, model, { stripMedia: true })
+          )
+
+          const summary: MessageV2.Assistant = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            parentID: input.parentID,
             sessionID: input.sessionID,
-            tools: {},
-            system: [],
-            messages: [
-              ...modelMessages,
-              {
-                role: "user",
-                content: [{ type: "text", text: prompt }],
-              },
-            ],
+            mode: "compaction",
+            agent: "compaction",
+            variant: userMessage.variant,
+            summary: true,
+            path: { cwd: ctx.directory, root: ctx.worktree },
+            cost: 0,
+            tokens: { output: 0, input: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: model.id,
+            providerID: model.providerID,
+            time: { created: Date.now() },
+          }
+          yield* session.updateMessage(summary)
+
+          const handle = yield* processors.create({
+            assistantMessage: summary,
+            sessionID: input.sessionID,
             model,
           })
-          .pipe(Effect.onInterrupt(() => processor.abort()))
 
-        if (result === "compact") {
-          processor.message.error = new MessageV2.ContextOverflowError({
-            message: replay
-              ? "Conversation history too large to compact - exceeds model context limit"
-              : "Session too large to compact - context exceeds model limit even after stripping media",
-          }).toObject()
-          processor.message.finish = "error"
-          yield* session.updateMessage(processor.message)
+          const result = yield* handle
+            .process({
+              user: userMessage,
+              agent,
+              sessionID: input.sessionID,
+              tools: {},
+              system: [],
+              messages: [
+                ...modelMessages,
+                { role: "user", content: [{ type: "text", text: prompt }] },
+              ],
+              model,
+              maxOutputTokens: cfg.compaction?.max_output_tokens ?? COMPACTION_MAX_OUTPUT_TOKENS,
+            })
+            .pipe(Effect.onInterrupt(() => handle.abort()))
+
+          if (result === "compact") {
+            yield* session.removeMessage({ sessionID: input.sessionID, messageID: summary.id })
+            log.info("ptl retry", { attempt, strategy })
+            continue
+          }
+
+          // Success or non-PTL error
+          exhausted = false
+          processor = handle
+          if (handle.message.error) {
+            if (input.auto) yield* policy.failAutoCompact(input.sessionID)
+            finalResult = "stop"
+            break
+          }
+
+          finalResult = result === "continue" ? "continue" : "stop"
+          break
+        }
+
+        // All retries exhausted — create final error summary
+        if (exhausted) {
+          if (input.auto) yield* policy.failAutoCompact(input.sessionID)
+          const errorSummary: MessageV2.Assistant = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            parentID: input.parentID,
+            sessionID: input.sessionID,
+            mode: "compaction",
+            agent: "compaction",
+            variant: userMessage.variant,
+            summary: true,
+            path: { cwd: ctx.directory, root: ctx.worktree },
+            cost: 0,
+            tokens: { output: 0, input: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: model.id,
+            providerID: model.providerID,
+            time: { created: Date.now() },
+            error: new MessageV2.ContextOverflowError({
+              message: "Session too large to compact — exhausted all retry strategies",
+            }).toObject(),
+            finish: "error",
+          }
+          yield* session.updateMessage(errorSummary)
           return "stop"
         }
 
-        if (result === "continue" && input.auto) {
+        // Post-compact budget accounting: compute remaining room for restored context
+        const postBudget = cfg.compaction?.post_budget ?? POST_COMPACT_TOKEN_BUDGET
+        const summaryTokens = processor?.message.tokens?.output ?? 0
+        const used = summaryTokens
+        const left = Math.max(0, postBudget - used)
+        log.info("post-compact budget", { postBudget, summaryTokens, left })
+
+        if (finalResult === "continue" && input.auto) {
+          let target: { id: MessageID } | undefined
+
           if (replay) {
             const original = replay.info
             const replayMsg = yield* session.updateMessage({
@@ -310,6 +420,7 @@ When constructing the summary, try to stick to this template:
                 sessionID: input.sessionID,
               })
             }
+            target = replayMsg
           }
 
           if (!replay) {
@@ -338,12 +449,38 @@ When constructing the summary, try to stick to this template:
                 end: Date.now(),
               },
             })
+            target = continueMsg
+          }
+
+          if (target && cfg.compaction?.restore_attachments !== false && left > 0) {
+            const attachments = collectAttachments(messages)
+            let budget = left
+            for (const att of attachments) {
+              const size = Token.estimate(JSON.stringify(att))
+              if (size > budget) break
+              budget -= size
+              yield* session.updatePart({
+                id: PartID.ascending(),
+                messageID: target.id,
+                sessionID: input.sessionID,
+                type: "file",
+                mime: att.mime,
+                filename: att.filename,
+                url: att.url,
+                source: att.source,
+              })
+            }
           }
         }
 
-        if (processor.message.error) return "stop"
-        if (result === "continue") yield* bus.publish(Event.Compacted, { sessionID: input.sessionID })
-        return result
+        if (processor?.message.error) {
+          return "stop"
+        }
+        if (finalResult === "continue") {
+          if (input.auto) yield* policy.resetAutoCompact(input.sessionID)
+          yield* bus.publish(Event.Compacted, { sessionID: input.sessionID })
+        }
+        return finalResult
       })
 
       const create = Effect.fn("SessionCompaction.create")(function* (input: {
@@ -368,6 +505,7 @@ When constructing the summary, try to stick to this template:
           type: "compaction",
           auto: input.auto,
           overflow: input.overflow,
+          retry: { attempt: 0, strategy: "full" },
         })
       })
 
@@ -383,6 +521,7 @@ When constructing the summary, try to stick to this template:
   export const defaultLayer = Layer.unwrap(
     Effect.sync(() =>
       layer.pipe(
+        Layer.provide(SessionCompactionPolicy.defaultLayer),
         Layer.provide(Provider.defaultLayer),
         Layer.provide(Session.defaultLayer),
         Layer.provide(SessionProcessor.defaultLayer),
