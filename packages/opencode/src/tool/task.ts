@@ -109,12 +109,14 @@ export const TaskTool = Tool.define("task", async (ctx) => {
         modelID: msg.info.modelID,
         providerID: msg.info.providerID,
       }
+      const variant = msg.info.variant
 
       ctx.metadata({
         title: params.description,
         metadata: {
           sessionId: session.id,
           model,
+          variant,
         },
       })
 
@@ -134,6 +136,7 @@ export const TaskTool = Tool.define("task", async (ctx) => {
           modelID: model.modelID,
           providerID: model.providerID,
         },
+        variant,
         agent: agent.name,
         tools: {
           ...(hasTodoWritePermission ? {} : { todowrite: false }),
@@ -158,6 +161,7 @@ export const TaskTool = Tool.define("task", async (ctx) => {
         metadata: {
           sessionId: session.id,
           model,
+          variant,
         },
         output,
       }
