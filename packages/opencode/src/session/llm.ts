@@ -234,18 +234,46 @@ export namespace LLM {
     // from the workflow service are executed via opencode's tool system
     // and results sent back over the WebSocket.
     if (language instanceof GitLabWorkflowLanguageModel) {
-      const workflowModel = language as GitLabWorkflowLanguageModel & {
-        sessionID?: string
-        sessionPreapprovedTools?: string[]
-        approvalHandler?: (approvalTools: { name: string; args: string }[]) => Promise<{ approved: boolean }>
-      }
-      workflowModel.sessionID = input.sessionID
+      const workflowModel = language
       workflowModel.systemPrompt = system.join("\n")
-      workflowModel.toolExecutor = async (toolName, argsJson, _requestID) => {
+
+      const ruleset = Permission.merge(input.agent.permission ?? [], input.permission ?? [])
+      const preapprovedTools = Object.keys(tools).filter((name) => {
+        const match = ruleset.findLast((rule) => Wildcard.match(name, rule.permission))
+        return !match || match.action !== "ask"
+      })
+      const approvedToolsForSession = new Set<string>()
+      workflowModel.toolExecutor = async (toolName: string, argsJson: string, _requestID: string) => {
         const t = tools[toolName]
         if (!t || !t.execute) {
           return { result: "", error: `Unknown tool: ${toolName}` }
         }
+
+        if (!preapprovedTools.includes(toolName) && !approvedToolsForSession.has(toolName)) {
+          const id = PermissionID.ascending()
+          let unsub: (() => void) | undefined
+          try {
+            const parsed = JSON.parse(argsJson) as Record<string, unknown>
+            const title = (parsed?.title ?? parsed?.name ?? "") as string
+            const pattern = title ? `${toolName}: ${title}` : toolName
+            unsub = Bus.subscribe(Permission.Event.Replied, (_evt) => {})
+            await Permission.ask({
+              id,
+              sessionID: SessionID.make(input.sessionID),
+              permission: "workflow_tool_approval",
+              patterns: [pattern],
+              metadata: { tools: [{ name: toolName, args: argsJson }] },
+              always: [pattern],
+              ruleset: [],
+            })
+            approvedToolsForSession.add(toolName)
+          } catch {
+            return { result: "", error: `Tool approval rejected: ${toolName}` }
+          } finally {
+            unsub?.()
+          }
+        }
+
         try {
           const result = await t.execute!(JSON.parse(argsJson), {
             toolCallId: _requestID,
@@ -262,57 +290,6 @@ export namespace LLM {
           return { result: "", error: e.message ?? String(e) }
         }
       }
-
-      const ruleset = Permission.merge(input.agent.permission ?? [], input.permission ?? [])
-      workflowModel.sessionPreapprovedTools = Object.keys(tools).filter((name) => {
-        const match = ruleset.findLast((rule) => Wildcard.match(name, rule.permission))
-        return !match || match.action !== "ask"
-      })
-
-      const approvedToolsForSession = new Set<string>()
-      workflowModel.approvalHandler = Instance.bind(async (approvalTools) => {
-        const uniqueNames = [...new Set(approvalTools.map((t: { name: string }) => t.name))] as string[]
-        // Auto-approve tools that were already approved in this session
-        // (prevents infinite approval loops for server-side MCP tools)
-        if (uniqueNames.every((name) => approvedToolsForSession.has(name))) {
-          return { approved: true }
-        }
-
-        const id = PermissionID.ascending()
-        let reply: Permission.Reply | undefined
-        let unsub: (() => void) | undefined
-        try {
-          unsub = Bus.subscribe(Permission.Event.Replied, (evt) => {
-            if (evt.properties.requestID === id) reply = evt.properties.reply
-          })
-          const toolPatterns = approvalTools.map((t: { name: string; args: string }) => {
-            try {
-              const parsed = JSON.parse(t.args) as Record<string, unknown>
-              const title = (parsed?.title ?? parsed?.name ?? "") as string
-              return title ? `${t.name}: ${title}` : t.name
-            } catch {
-              return t.name
-            }
-          })
-          const uniquePatterns = [...new Set(toolPatterns)] as string[]
-          await Permission.ask({
-            id,
-            sessionID: SessionID.make(input.sessionID),
-            permission: "workflow_tool_approval",
-            patterns: uniquePatterns,
-            metadata: { tools: approvalTools },
-            always: uniquePatterns,
-            ruleset: [],
-          })
-          for (const name of uniqueNames) approvedToolsForSession.add(name)
-          workflowModel.sessionPreapprovedTools = [...(workflowModel.sessionPreapprovedTools ?? []), ...uniqueNames]
-          return { approved: true }
-        } catch {
-          return { approved: false }
-        } finally {
-          unsub?.()
-        }
-      })
     }
 
     return streamText({

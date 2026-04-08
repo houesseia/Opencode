@@ -1,0 +1,7 @@
+scenario: sharded message write-read consistency
+session: ses_287d14085ffe7rhEQz1o7UQBud
+message: msg_d782ebf910010u8VwE7Mt1kmNg
+parts: 1
+read_text: immediate shard read
+shard_message: msg_d782ebf910010u8VwE7Mt1kmNg
+global_message: missing
