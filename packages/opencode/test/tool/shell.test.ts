@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test"
 import os from "os"
 import path from "path"
 import { Shell } from "../../src/shell/shell"
-import { BashTool } from "../../src/tool/bash"
+import { ShellKind, ShellToolID } from "../../src/tool/shell/id"
+import { ShellTool } from "../../src/tool/shell/tool"
+import { ShellRunner } from "../../src/tool/shell/runner"
 import { Instance } from "../../src/project/instance"
 import { Filesystem } from "../../src/util/filesystem"
 import { tmpdir } from "../fixture/fixture"
@@ -45,20 +47,23 @@ const shells = (() => {
     (item, i) => list.findIndex((other) => other.shell.toLowerCase() === item.shell.toLowerCase()) === i,
   )
 })()
-const PS = new Set(["pwsh", "powershell"])
-const ps = shells.filter((item) => PS.has(item.label))
+const ps = shells.filter((item) => ShellKind.powershell(item.label))
 
 const sh = () => Shell.name(Shell.acceptable())
 const evalarg = (text: string) => (sh() === "cmd" ? quote(text) : squote(text))
+const js = (code: string, ...args: Array<number | string>) => {
+  const tail = args.length ? ` ${args.map(String).join(" ")}` : ""
+  const text = `${bin} -e ${evalarg(code)}${tail}`
+  if (ShellKind.powershell(sh())) return `& ${text}`
+  return text
+}
 
 const fill = (mode: "lines" | "bytes", n: number) => {
   const code =
     mode === "lines"
       ? "console.log(Array.from({length:Number(Bun.argv[1])},(_,i)=>i+1).join(String.fromCharCode(10)))"
       : "process.stdout.write(String.fromCharCode(97).repeat(Number(Bun.argv[1])))"
-  const text = `${bin} -e ${evalarg(code)} ${n}`
-  if (PS.has(sh())) return `& ${text}`
-  return text
+  return js(code, n)
 }
 const glob = (p: string) =>
   process.platform === "win32" ? Filesystem.normalizePathPattern(p) : p.replaceAll("\\", "/")
@@ -86,8 +91,23 @@ const withShell = (item: { label: string; shell: string }, fn: () => Promise<voi
   }
 }
 
+const expectedPermission = () => ShellToolID.id
+
+const getTool = async () => {
+  return await ShellTool.init()
+}
+
 const each = (name: string, fn: (item: { label: string; shell: string }) => Promise<void>) => {
   for (const item of shells) {
+    test(
+      `${name} [${item.label}]`,
+      withShell(item, () => fn(item)),
+    )
+  }
+}
+
+const eachps = (name: string, fn: (item: { label: string; shell: string }) => Promise<void>) => {
+  for (const item of ps) {
     test(
       `${name} [${item.label}]`,
       withShell(item, () => fn(item)),
@@ -113,12 +133,12 @@ const mustTruncate = (result: {
   )
 }
 
-describe("tool.bash", () => {
+describe("tool.shell", () => {
   each("basic", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const result = await bash.execute(
           {
             command: "echo test",
@@ -126,20 +146,20 @@ describe("tool.bash", () => {
           },
           ctx,
         )
-        expect(result.metadata.exit).toBe(0)
+        expect(result.metadata.exit ?? -1).toBe(0)
         expect(result.metadata.output).toContain("test")
       },
     })
   })
 })
 
-describe("tool.bash permissions", () => {
-  each("asks for bash permission with correct pattern", async () => {
+describe("tool.shell permissions", () => {
+  each("asks for shell permission with correct pattern", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute(
           {
@@ -149,18 +169,18 @@ describe("tool.bash permissions", () => {
           capture(requests),
         )
         expect(requests.length).toBe(1)
-        expect(requests[0].permission).toBe("bash")
+        expect(requests[0].permission).toBe(expectedPermission())
         expect(requests[0].patterns).toContain("echo hello")
       },
     })
   })
 
-  each("asks for bash permission with multiple commands", async () => {
+  each("asks for shell permission with multiple commands", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute(
           {
@@ -170,7 +190,7 @@ describe("tool.bash permissions", () => {
           capture(requests),
         )
         expect(requests.length).toBe(1)
-        expect(requests[0].permission).toBe("bash")
+        expect(requests[0].permission).toBe(expectedPermission())
         expect(requests[0].patterns).toContain("echo foo")
         expect(requests[0].patterns).toContain("echo bar")
       },
@@ -184,7 +204,7 @@ describe("tool.bash permissions", () => {
         await Instance.provide({
           directory: projectRoot,
           fn: async () => {
-            const bash = await BashTool.init()
+            const bash = await getTool()
             const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
             await bash.execute(
               {
@@ -193,7 +213,7 @@ describe("tool.bash permissions", () => {
               },
               capture(requests),
             )
-            const bashReq = requests.find((r) => r.permission === "bash")
+            const bashReq = requests.find((r) => r.permission === expectedPermission())
             expect(bashReq).toBeDefined()
             expect(bashReq!.patterns).toContain("Write-Host foo")
             expect(bashReq!.patterns).toContain("Write-Host bar")
@@ -208,7 +228,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const err = new Error("stop after permission")
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         const file = process.platform === "win32" ? `${process.env.WINDIR!.replaceAll("\\", "/")}/*` : "/etc/*"
@@ -232,7 +252,7 @@ describe("tool.bash permissions", () => {
   if (process.platform === "win32") {
     if (bash) {
       test(
-        "asks for nested bash command permissions [bash]",
+        "asks for nested shell command permissions [bash]",
         withShell({ label: "bash", shell: bash }, async () => {
           await using outerTmp = await tmpdir({
             init: async (dir) => {
@@ -242,7 +262,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const file = path.join(outerTmp.path, "outside.txt").replaceAll("\\", "/")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await bash.execute(
@@ -253,7 +273,7 @@ describe("tool.bash permissions", () => {
                 capture(requests),
               )
               const extDirReq = requests.find((r) => r.permission === "external_directory")
-              const bashReq = requests.find((r) => r.permission === "bash")
+              const bashReq = requests.find((r) => r.permission === expectedPermission())
               expect(extDirReq).toBeDefined()
               expect(extDirReq!.patterns).toContain(glob(path.join(outerTmp.path, "*")))
               expect(bashReq).toBeDefined()
@@ -273,7 +293,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -301,7 +321,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               const file = `${process.env.WINDIR!.replaceAll("\\", "/")}/win.ini`
               await bash.execute(
@@ -312,7 +332,7 @@ describe("tool.bash permissions", () => {
                 capture(requests),
               )
               const extDirReq = requests.find((r) => r.permission === "external_directory")
-              const bashReq = requests.find((r) => r.permission === "bash")
+              const bashReq = requests.find((r) => r.permission === expectedPermission())
               expect(extDirReq).toBeDefined()
               expect(extDirReq!.patterns).toContain(glob(path.join(process.env.WINDIR!, "*")))
               expect(bashReq).toBeDefined()
@@ -331,7 +351,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: tmp.path,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -359,7 +379,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -388,7 +408,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: tmp.path,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -416,7 +436,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -448,7 +468,7 @@ describe("tool.bash permissions", () => {
             await Instance.provide({
               directory: projectRoot,
               fn: async () => {
-                const bash = await BashTool.init()
+                const bash = await getTool()
                 const err = new Error("stop after permission")
                 const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
                 const root = path.parse(process.env.WINDIR!).root.replace(/[\\/]+$/, "")
@@ -481,7 +501,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await bash.execute(
                 {
@@ -508,7 +528,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -538,7 +558,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await expect(
@@ -568,7 +588,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await bash.execute(
                 {
@@ -578,7 +598,7 @@ describe("tool.bash permissions", () => {
                 capture(requests),
               )
               const extDirReq = requests.find((r) => r.permission === "external_directory")
-              const bashReq = requests.find((r) => r.permission === "bash")
+              const bashReq = requests.find((r) => r.permission === expectedPermission())
               expect(extDirReq).toBeDefined()
               expect(extDirReq!.patterns).toContain(
                 Filesystem.normalizePathPattern(path.join(process.env.WINDIR!, "*")),
@@ -597,7 +617,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               await bash.execute(
                 {
@@ -606,7 +626,7 @@ describe("tool.bash permissions", () => {
                 },
                 capture(requests),
               )
-              const bashReq = requests.find((r) => r.permission === "bash")
+              const bashReq = requests.find((r) => r.permission === expectedPermission())
               expect(bashReq).toBeDefined()
               expect(bashReq!.patterns).not.toContain("a * 3")
               expect(bashReq!.always).not.toContain("a *")
@@ -622,7 +642,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const err = new Error("stop after permission")
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await expect(
@@ -645,7 +665,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const err = new Error("stop after permission")
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await expect(
@@ -673,7 +693,7 @@ describe("tool.bash permissions", () => {
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
-          const bash = await BashTool.init()
+          const bash = await getTool()
           const want = Filesystem.normalizePathPattern(path.join(outerTmp.path, "*"))
 
           for (const dir of forms(outerTmp.path)) {
@@ -707,7 +727,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               const want = glob(path.join(os.tmpdir(), "*"))
@@ -737,7 +757,7 @@ describe("tool.bash permissions", () => {
           await Instance.provide({
             directory: projectRoot,
             fn: async () => {
-              const bash = await BashTool.init()
+              const bash = await getTool()
               const err = new Error("stop after permission")
               const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
               const want = glob(path.join(os.tmpdir(), "*"))
@@ -772,7 +792,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const err = new Error("stop after permission")
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         const filepath = path.join(outerTmp.path, "outside.txt")
@@ -803,7 +823,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute(
           {
@@ -823,7 +843,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute(
           {
@@ -839,12 +859,12 @@ describe("tool.bash permissions", () => {
     })
   })
 
-  each("does not ask for bash permission when command is cd only", async () => {
+  each("does not ask for shell permission when command is cd only", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute(
           {
@@ -853,7 +873,7 @@ describe("tool.bash permissions", () => {
           },
           capture(requests),
         )
-        const bashReq = requests.find((r) => r.permission === "bash")
+        const bashReq = requests.find((r) => r.permission === expectedPermission())
         expect(bashReq).toBeUndefined()
       },
     })
@@ -864,7 +884,7 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const err = new Error("stop after permission")
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await expect(
@@ -873,7 +893,7 @@ describe("tool.bash permissions", () => {
             capture(requests, err),
           ),
         ).rejects.toThrow(err.message)
-        const bashReq = requests.find((r) => r.permission === "bash")
+        const bashReq = requests.find((r) => r.permission === expectedPermission())
         expect(bashReq).toBeDefined()
         expect(bashReq!.patterns).toContain("echo test > output.txt")
       },
@@ -885,10 +905,10 @@ describe("tool.bash permissions", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await bash.execute({ command: "ls -la", description: "List" }, capture(requests))
-        const bashReq = requests.find((r) => r.permission === "bash")
+        const bashReq = requests.find((r) => r.permission === expectedPermission())
         expect(bashReq).toBeDefined()
         expect(bashReq!.always[0]).toBe("ls *")
       },
@@ -896,17 +916,31 @@ describe("tool.bash permissions", () => {
   })
 })
 
-describe("tool.bash abort", () => {
-  test("preserves output when aborted", async () => {
+describe("tool.shell description", () => {
+  each("renders description without placeholders", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const tool = await getTool()
+        expect(tool.description).not.toContain("${")
+        expect(tool.description).toContain(projectRoot)
+        expect(tool.description).toContain(`Shell: ${sh()}`)
+      },
+    })
+  })
+})
+
+describe("tool.shell runtime", () => {
+  each("preserves output when aborted", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await getTool()
         const controller = new AbortController()
-        const collected: string[] = []
+        const updates: string[] = []
         const result = bash.execute(
           {
-            command: `echo before && sleep 30`,
+            command: js("console.log(111);setTimeout(()=>{},30000)"),
             description: "Long running command",
           },
           {
@@ -914,85 +948,164 @@ describe("tool.bash abort", () => {
             abort: controller.signal,
             metadata: (input) => {
               const output = (input.metadata as { output?: string })?.output
-              if (output && output.includes("before") && !controller.signal.aborted) {
-                collected.push(output)
+              if (output && output.includes("111") && !controller.signal.aborted) {
+                updates.push(output)
                 controller.abort()
               }
             },
           },
         )
         const res = await result
-        expect(res.output).toContain("before")
+        expect(res.output).toContain("111")
         expect(res.output).toContain("User aborted the command")
-        expect(collected.length).toBeGreaterThan(0)
+        expect(updates.length).toBeGreaterThan(0)
       },
     })
-  }, 15_000)
+  })
 
-  test("terminates command on timeout", async () => {
+  each("does not hang when already aborted", async (item) => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await Promise.race([
+      ShellRunner.run(
+        {
+          shell: item.shell,
+          kind: ShellKind.from(item.label),
+          command: js("setTimeout(()=>{},30000)"),
+          cwd: projectRoot,
+          env: process.env,
+          timeout: 500,
+          description: "Already aborted",
+        },
+        {
+          ...ctx,
+          abort: controller.signal,
+        },
+      ),
+      Bun.sleep(1500).then(() => "timeout" as const),
+    ])
+    expect(result).not.toBe("timeout")
+    if (result === "timeout") return
+    expect(result.output).toContain("User aborted the command")
+  })
+
+  each("terminates command on timeout", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const result = await bash.execute(
           {
-            command: `echo started && sleep 60`,
+            command: js("console.log(222);setTimeout(()=>{},30000)"),
             description: "Timeout test",
             timeout: 500,
           },
           ctx,
         )
-        expect(result.output).toContain("started")
-        expect(result.output).toContain("bash tool terminated command after exceeding timeout")
+        expect(result.output).toContain("222")
+        expect(result.output).toContain("shell tool terminated command after exceeding timeout")
       },
     })
-  }, 15_000)
+  })
 
-  test.skipIf(process.platform === "win32")("captures stderr in output", async () => {
+  each("captures stderr in output", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const result = await bash.execute(
           {
-            command: `echo stdout_msg && echo stderr_msg >&2`,
+            command: js("console.log(333);console.error(444)"),
             description: "Stderr test",
           },
           ctx,
         )
-        expect(result.output).toContain("stdout_msg")
-        expect(result.output).toContain("stderr_msg")
-        expect(result.metadata.exit).toBe(0)
+        expect(result.output).toContain("333")
+        expect(result.output).toContain("444")
+        expect(result.metadata.exit ?? -1).toBe(0)
       },
     })
   })
 
-  test("returns non-zero exit code", async () => {
+  each("returns non-zero exit code", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const result = await bash.execute(
           {
-            command: `exit 42`,
+            command: js("process.exit(42)"),
             description: "Non-zero exit",
           },
           ctx,
         )
-        expect(result.metadata.exit).toBe(42)
+        expect(result.metadata.exit ?? -1).toBe(42)
       },
     })
   })
 
-  test("streams metadata updates progressively", async () => {
+  eachps("preserves native exit code with trailing comment", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
+        const result = await bash.execute(
+          {
+            command: `${js("process.exit(42)")} # keep wrapper separate`,
+            description: "Trailing comment exit",
+          },
+          ctx,
+        )
+        expect(result.metadata.exit ?? -1).toBe(42)
+      },
+    })
+  })
+
+  eachps("returns non-zero exit for powershell cmdlet errors", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await getTool()
+        const result = await bash.execute(
+          {
+            command: "Write-Error x",
+            description: "Cmdlet error exit",
+          },
+          ctx,
+        )
+        expect(result.metadata.exit ?? -1).toBe(1)
+      },
+    })
+  })
+
+  each("preserves multibyte utf8 output across chunks", async (item) => {
+    const result = await ShellRunner.run(
+      {
+        shell: item.shell,
+        kind: ShellKind.from(item.label),
+        command: js(
+          "process.stdout.write(Buffer.from([0xF0,0x9F]));setTimeout(()=>process.stdout.write(Buffer.from([0x98,0x80])),20);setTimeout(()=>process.exit(0),40)",
+        ),
+        cwd: projectRoot,
+        env: process.env,
+        timeout: 1000,
+        description: "Utf8 output",
+      },
+      ctx,
+    )
+    expect(result.output).toContain("😀")
+    expect(result.output).not.toContain("\ufffd")
+  })
+
+  each("streams metadata updates progressively", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await getTool()
         const updates: string[] = []
         const result = await bash.execute(
           {
-            command: `echo first && sleep 0.1 && echo second`,
+            command: js("console.log(1);setTimeout(()=>console.log(2),200);setTimeout(()=>process.exit(0),400)"),
             description: "Streaming test",
           },
           {
@@ -1003,20 +1116,20 @@ describe("tool.bash abort", () => {
             },
           },
         )
-        expect(result.output).toContain("first")
-        expect(result.output).toContain("second")
+        expect(result.output).toContain("1")
+        expect(result.output).toContain("2")
         expect(updates.length).toBeGreaterThan(1)
       },
     })
   })
 })
 
-describe("tool.bash truncation", () => {
-  test("truncates output exceeding line limit", async () => {
+describe("tool.shell truncation", () => {
+  each("truncates output exceeding line limit", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const lineCount = Truncate.MAX_LINES + 500
         const result = await bash.execute(
           {
@@ -1032,11 +1145,11 @@ describe("tool.bash truncation", () => {
     })
   })
 
-  test("truncates output exceeding byte limit", async () => {
+  each("truncates output exceeding byte limit", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const byteCount = Truncate.MAX_BYTES + 10000
         const result = await bash.execute(
           {
@@ -1052,11 +1165,11 @@ describe("tool.bash truncation", () => {
     })
   })
 
-  test("does not truncate small output", async () => {
+  each("does not truncate small output", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const result = await bash.execute(
           {
             command: "echo hello",
@@ -1070,11 +1183,11 @@ describe("tool.bash truncation", () => {
     })
   })
 
-  test("full output is saved to file when truncated", async () => {
+  each("full output is saved to file when truncated", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
-        const bash = await BashTool.init()
+        const bash = await getTool()
         const lineCount = Truncate.MAX_LINES + 100
         const result = await bash.execute(
           {

@@ -40,6 +40,7 @@ import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
 import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
+import { ShellToolID } from "@/tool/shell/id"
 import { AppFileSystem } from "@/filesystem"
 import { Truncate } from "@/tool/truncate"
 import { decodeDataUrl } from "@/util/data-url"
@@ -788,12 +789,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           providerID: model.providerID,
         }
         yield* sessions.updateMessage(msg)
+        const sh = Shell.preferred()
+        const name = Shell.name(sh)
         const part: MessageV2.ToolPart = {
           type: "tool",
           id: PartID.ascending(),
           messageID: msg.id,
           sessionID: input.sessionID,
-          tool: "bash",
+          tool: ShellToolID.id,
           callID: ulid(),
           state: {
             status: "running",
@@ -803,10 +806,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
         yield* sessions.updatePart(part)
 
-        const sh = Shell.preferred()
-        const shellName = (
-          process.platform === "win32" ? path.win32.basename(sh, ".exe") : path.basename(sh)
-        ).toLowerCase()
         const invocations: Record<string, { args: string[] }> = {
           nu: { args: ["-c", input.command] },
           fish: { args: ["-c", input.command] },
@@ -842,7 +841,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           "": { args: ["-c", input.command] },
         }
 
-        const args = (invocations[shellName] ?? invocations[""]).args
+        const args = (invocations[name] ?? invocations[""]).args
         const cwd = ctx.directory
         const shellEnv = yield* plugin.trigger(
           "shell.env",

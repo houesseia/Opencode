@@ -1,6 +1,5 @@
 import { PlanExitTool } from "./plan"
 import { QuestionTool } from "./question"
-import { BashTool } from "./bash"
 import { EditTool } from "./edit"
 import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
@@ -30,6 +29,8 @@ import { pathToFileURL } from "url"
 import { Effect, Layer, ServiceMap } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRuntime } from "@/effect/run-service"
+import { ShellTool } from "./shell/tool"
+import { ShellToolID } from "./shell/id"
 import { Env } from "../env"
 import { Question } from "../question"
 import { Todo } from "../session/todo"
@@ -131,7 +132,6 @@ export namespace ToolRegistry {
             }
           }
 
-          const cfg = yield* config.get()
           const question =
             ["app", "cli", "desktop"].includes(Flag.OPENCODE_CLIENT) || Flag.OPENCODE_ENABLE_QUESTION_TOOL
 
@@ -140,7 +140,7 @@ export namespace ToolRegistry {
             builtin: yield* Effect.forEach(
               [
                 InvalidTool,
-                BashTool,
+                ShellTool,
                 ReadTool,
                 GlobTool,
                 GrepTool,
@@ -171,7 +171,7 @@ export namespace ToolRegistry {
 
       const fromID: Interface["fromID"] = Effect.fn("ToolRegistry.fromID")(function* (id: string) {
         const tools = yield* all()
-        const match = tools.find((tool) => tool.id === id)
+        const match = tools.find((tool) => tool.id === ShellToolID.normalize(id))
         if (!match) return yield* Effect.die(`Tool not found: ${id}`)
         return match
       })

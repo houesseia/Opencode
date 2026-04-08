@@ -41,6 +41,7 @@ import { Provider } from "../provider/provider"
 import { ModelID, ProviderID } from "../provider/schema"
 import { Agent as AgentModule } from "../agent/agent"
 import { Installation } from "@/installation"
+import { ShellToolID } from "@/tool/shell/id"
 import { MessageV2 } from "@/session/message-v2"
 import { Config } from "@/config/config"
 import { Todo } from "@/session/todo"
@@ -141,7 +142,7 @@ export namespace ACP {
     private sessionManager: ACPSessionManager
     private eventAbort = new AbortController()
     private eventStarted = false
-    private bashSnapshots = new Map<string, string>()
+    private shellSnapshots = new Map<string, string>()
     private toolStarts = new Set<string>()
     private permissionQueues = new Map<string, Promise<void>>()
     private permissionOptions: PermissionOption[] = [
@@ -280,16 +281,16 @@ export namespace ACP {
 
             switch (part.state.status) {
               case "pending":
-                this.bashSnapshots.delete(part.callID)
+                this.shellSnapshots.delete(part.callID)
                 return
 
               case "running":
-                const output = this.bashOutput(part)
+                const output = this.shellOutput(part)
                 const content: ToolCallContent[] = []
                 if (output) {
                   const hash = Hash.fast(output)
-                  if (part.tool === "bash") {
-                    if (this.bashSnapshots.get(part.callID) === hash) {
+                  if (ShellToolID.has(part.tool)) {
+                    if (this.shellSnapshots.get(part.callID) === hash) {
                       await this.connection
                         .sessionUpdate({
                           sessionId,
@@ -308,7 +309,7 @@ export namespace ACP {
                         })
                       return
                     }
-                    this.bashSnapshots.set(part.callID, hash)
+                    this.shellSnapshots.set(part.callID, hash)
                   }
                   content.push({
                     type: "content",
@@ -339,7 +340,7 @@ export namespace ACP {
 
               case "completed": {
                 this.toolStarts.delete(part.callID)
-                this.bashSnapshots.delete(part.callID)
+                this.shellSnapshots.delete(part.callID)
                 const kind = toToolKind(part.tool)
                 const content: ToolCallContent[] = [
                   {
@@ -420,7 +421,7 @@ export namespace ACP {
               }
               case "error":
                 this.toolStarts.delete(part.callID)
-                this.bashSnapshots.delete(part.callID)
+                this.shellSnapshots.delete(part.callID)
                 await this.connection
                   .sessionUpdate({
                     sessionId,
@@ -841,10 +842,10 @@ export namespace ACP {
           await this.toolStart(sessionId, part)
           switch (part.state.status) {
             case "pending":
-              this.bashSnapshots.delete(part.callID)
+              this.shellSnapshots.delete(part.callID)
               break
             case "running":
-              const output = this.bashOutput(part)
+              const output = this.shellOutput(part)
               const runningContent: ToolCallContent[] = []
               if (output) {
                 runningContent.push({
@@ -875,7 +876,7 @@ export namespace ACP {
               break
             case "completed":
               this.toolStarts.delete(part.callID)
-              this.bashSnapshots.delete(part.callID)
+              this.shellSnapshots.delete(part.callID)
               const kind = toToolKind(part.tool)
               const content: ToolCallContent[] = [
                 {
@@ -955,7 +956,7 @@ export namespace ACP {
               break
             case "error":
               this.toolStarts.delete(part.callID)
-              this.bashSnapshots.delete(part.callID)
+              this.shellSnapshots.delete(part.callID)
               await this.connection
                 .sessionUpdate({
                   sessionId,
@@ -1109,8 +1110,8 @@ export namespace ACP {
       }
     }
 
-    private bashOutput(part: ToolPart) {
-      if (part.tool !== "bash") return
+    private shellOutput(part: ToolPart) {
+      if (!ShellToolID.has(part.tool)) return
       if (!("metadata" in part.state) || !part.state.metadata || typeof part.state.metadata !== "object") return
       const output = part.state.metadata["output"]
       if (typeof output !== "string") return
@@ -1554,9 +1555,9 @@ export namespace ACP {
 
   function toToolKind(toolName: string): ToolKind {
     const tool = toolName.toLocaleLowerCase()
+    if (ShellToolID.has(tool)) return "execute"
+
     switch (tool) {
-      case "bash":
-        return "execute"
       case "webfetch":
         return "fetch"
 
@@ -1582,6 +1583,8 @@ export namespace ACP {
 
   function toLocations(toolName: string, input: Record<string, any>): { path: string }[] {
     const tool = toolName.toLocaleLowerCase()
+    if (ShellToolID.has(tool)) return []
+
     switch (tool) {
       case "read":
       case "edit":
@@ -1590,8 +1593,6 @@ export namespace ACP {
       case "glob":
       case "grep":
         return input["path"] ? [{ path: input["path"] }] : []
-      case "bash":
-        return []
       case "list":
         return input["path"] ? [{ path: input["path"] }] : []
       default:

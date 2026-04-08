@@ -38,6 +38,7 @@ import { AppFileSystem } from "@/filesystem"
 import { InstanceState } from "@/effect/instance-state"
 import { makeRuntime } from "@/effect/run-service"
 import { Duration, Effect, Layer, Option, ServiceMap } from "effect"
+import { ShellToolID } from "@/tool/shell/id"
 import { Flock } from "@/util/flock"
 import { isPathPluginSpec, parsePluginSpecifier, resolvePathPluginTarget } from "@/plugin/shared"
 import { Npm } from "@/npm"
@@ -463,7 +464,8 @@ export namespace Config {
     if (!__originalKeys) return rest as Record<string, PermissionRule>
     const result: Record<string, PermissionRule> = {}
     for (const key of __originalKeys) {
-      if (key in rest) result[key] = rest[key] as PermissionRule
+      if (!(key in rest)) continue
+      result[key] = rest[key] as PermissionRule
     }
     return result
   }
@@ -479,7 +481,7 @@ export namespace Config {
           glob: PermissionRule.optional(),
           grep: PermissionRule.optional(),
           list: PermissionRule.optional(),
-          bash: PermissionRule.optional(),
+          shell: PermissionRule.optional(),
           task: PermissionRule.optional(),
           external_directory: PermissionRule.optional(),
           todowrite: PermissionAction.optional(),
@@ -587,6 +589,8 @@ export namespace Config {
         // write, edit, patch, multiedit all map to edit permission
         if (tool === "write" || tool === "edit" || tool === "patch" || tool === "multiedit") {
           permission.edit = action
+        } else if (ShellToolID.normalize(tool) === ShellToolID.id) {
+          permission.shell = action
         } else {
           permission[tool] = action
         }
