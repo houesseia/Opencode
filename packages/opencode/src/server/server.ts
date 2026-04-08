@@ -48,8 +48,6 @@ export namespace Server {
     return app
       .onError(errorHandler(log))
       .use((c, next) => {
-        // Allow CORS preflight requests to succeed without auth.
-        // Browser clients sending Authorization headers will preflight with OPTIONS.
         if (c.req.method === "OPTIONS") return next()
         const password = Flag.OPENCODE_SERVER_PASSWORD
         if (!password) return next()
@@ -76,7 +74,6 @@ export namespace Server {
           maxAge: 86_400,
           origin(input) {
             if (!input) return
-
             if (input.startsWith("http://localhost:")) return input
             if (input.startsWith("http://127.0.0.1:")) return input
             if (
@@ -85,7 +82,6 @@ export namespace Server {
               input === "https://tauri.localhost"
             )
               return input
-
             if (/^https:\/\/([a-z0-9-]+\.)*opencode\.ai$/.test(input)) return input
             if (opts?.cors?.includes(input)) return input
           },
@@ -204,10 +200,7 @@ export namespace Server {
             service: z.string().meta({ description: "Service name for the log entry" }),
             level: z.enum(["debug", "info", "error", "warn"]).meta({ description: "Log level" }),
             message: z.string().meta({ description: "Log message" }),
-            extra: z
-              .record(z.string(), z.any())
-              .optional()
-              .meta({ description: "Additional metadata for the log entry" }),
+            extra: z.record(z.string(), z.any()).optional().meta({ description: "Additional metadata for the log entry" }),
           }),
         ),
         async (c) => {
@@ -249,10 +242,6 @@ export namespace Server {
   }
 
   export async function openapi() {
-    // Build a fresh app with all routes registered directly so
-    // hono-openapi can see describeRoute metadata (`.route()` wraps
-    // handlers when the sub-app has a custom errorHandler, which
-    // strips the metadata symbol).
     const { app, ws } = create({})
     InstanceRoutes(ws.upgradeWebSocket, app)
     const result = await generateSpecs(app, {

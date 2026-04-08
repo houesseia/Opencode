@@ -130,6 +130,14 @@ export namespace LSP {
     }
   }
 
+  const keyFor = (root: string, serverID: string) => `${root}\u0000${serverID}`
+
+  const keyMatchesServer = (key: string, serverID: string) => {
+    const split = key.lastIndexOf("\u0000")
+    if (split === -1) return false
+    return key.slice(split + 1) === serverID
+  }
+
   type LocInput = { file: string; line: number; character: number }
 
   interface State {
@@ -137,11 +145,14 @@ export namespace LSP {
     servers: Record<string, LSPServer.Info>
     broken: Set<string>
     spawning: Map<string, Promise<LSPClient.Info | undefined>>
+    generation: Map<string, number>
   }
 
   export interface Interface {
     readonly init: () => Effect.Effect<void>
     readonly status: () => Effect.Effect<Status[]>
+    readonly kill: (name: string) => Effect.Effect<boolean>
+    readonly killAll: () => Effect.Effect<boolean>
     readonly hasClients: (file: string) => Effect.Effect<boolean>
     readonly touchFile: (input: string, waitForDiagnostics?: boolean) => Effect.Effect<void>
     readonly diagnostics: () => Effect.Effect<Record<string, LSPClient.Diagnostic[]>>
@@ -212,6 +223,7 @@ export namespace LSP {
             servers,
             broken: new Set(),
             spawning: new Map(),
+            generation: new Map(),
           }
 
           yield* Effect.addFinalizer(() =>
@@ -232,19 +244,24 @@ export namespace LSP {
           const result: LSPClient.Info[] = []
 
           async function schedule(server: LSPServer.Info, root: string, key: string) {
+            const generation = s.generation.get(key) ?? 0
             const handle = await server
               .spawn(root)
               .then((value) => {
-                if (!value) s.broken.add(key)
+                if (!value && (s.generation.get(key) ?? 0) === generation) s.broken.add(key)
                 return value
               })
               .catch((err) => {
-                s.broken.add(key)
+                if ((s.generation.get(key) ?? 0) === generation) s.broken.add(key)
                 log.error(`Failed to spawn LSP server ${server.id}`, { error: err })
                 return undefined
               })
 
             if (!handle) return undefined
+            if ((s.generation.get(key) ?? 0) !== generation) {
+              handle.process.kill()
+              return undefined
+            }
             log.info("spawned lsp server", { serverID: server.id })
 
             const client = await LSPClient.create({
@@ -252,7 +269,7 @@ export namespace LSP {
               server: handle,
               root,
             }).catch(async (err) => {
-              s.broken.add(key)
+              if ((s.generation.get(key) ?? 0) === generation) s.broken.add(key)
               await Process.stop(handle.process)
               log.error(`Failed to initialize LSP client ${server.id}`, { error: err })
               return undefined
@@ -260,9 +277,14 @@ export namespace LSP {
 
             if (!client) return undefined
 
+            if ((s.generation.get(key) ?? 0) !== generation) {
+              await client.shutdown().catch(() => {})
+              return undefined
+            }
+
             const existing = s.clients.find((x) => x.root === root && x.serverID === server.id)
             if (existing) {
-              await Process.stop(handle.process)
+              await client.shutdown().catch(() => {})
               return existing
             }
 
@@ -275,7 +297,8 @@ export namespace LSP {
 
             const root = await server.root(file)
             if (!root) continue
-            if (s.broken.has(root + server.id)) continue
+            const key = keyFor(root, server.id)
+            if (s.broken.has(key)) continue
 
             const match = s.clients.find((x) => x.root === root && x.serverID === server.id)
             if (match) {
@@ -283,7 +306,7 @@ export namespace LSP {
               continue
             }
 
-            const inflight = s.spawning.get(root + server.id)
+            const inflight = s.spawning.get(key)
             if (inflight) {
               const client = await inflight
               if (!client) continue
@@ -291,12 +314,12 @@ export namespace LSP {
               continue
             }
 
-            const task = schedule(server, root, root + server.id)
-            s.spawning.set(root + server.id, task)
+            const task = schedule(server, root, key)
+            s.spawning.set(key, task)
 
             task.finally(() => {
-              if (s.spawning.get(root + server.id) === task) {
-                s.spawning.delete(root + server.id)
+              if (s.spawning.get(key) === task) {
+                s.spawning.delete(key)
               }
             })
 
@@ -339,6 +362,78 @@ export namespace LSP {
         return result
       })
 
+      const kill = Effect.fn("LSP.kill")(function* (name: string) {
+        const s = yield* InstanceState.get(state)
+        return yield* Effect.promise(async () => {
+          const matches = s.clients.filter((client) => client.serverID === name)
+
+          if (matches.length > 0) {
+            s.clients = s.clients.filter((client) => client.serverID !== name)
+          }
+
+          for (const client of matches) {
+            const key = keyFor(client.root, client.serverID)
+            s.generation.set(key, (s.generation.get(key) ?? 0) + 1)
+          }
+
+          await Promise.all(
+            matches.map((client) =>
+              client.shutdown().catch((error) => {
+                log.error(`Failed to shutdown LSP client ${name}`, { error })
+              }),
+            ),
+          )
+
+          const spawning = [...s.spawning.keys()].filter((key) => keyMatchesServer(key, name))
+          for (const key of spawning) {
+            s.generation.set(key, (s.generation.get(key) ?? 0) + 1)
+            s.spawning.delete(key)
+          }
+
+          const broken = [...s.broken].filter((key) => keyMatchesServer(key, name))
+          for (const key of broken) {
+            s.broken.delete(key)
+          }
+
+          const changed = matches.length > 0 || spawning.length > 0 || broken.length > 0
+          if (!changed) return false
+          await Bus.publish(Event.Updated, {})
+          return true
+        })
+      })
+
+      const killAll = Effect.fn("LSP.killAll")(function* () {
+        const s = yield* InstanceState.get(state)
+        return yield* Effect.promise(async () => {
+          const clients = [...s.clients]
+          if (clients.length === 0 && s.spawning.size === 0 && s.broken.size === 0) return false
+
+          s.clients = []
+
+          for (const client of clients) {
+            const key = keyFor(client.root, client.serverID)
+            s.generation.set(key, (s.generation.get(key) ?? 0) + 1)
+          }
+
+          await Promise.all(
+            clients.map((client) =>
+              client.shutdown().catch((error) => {
+                log.error(`Failed to shutdown LSP client ${client.serverID}`, { error })
+              }),
+            ),
+          )
+
+          for (const key of s.spawning.keys()) {
+            s.generation.set(key, (s.generation.get(key) ?? 0) + 1)
+          }
+          s.spawning.clear()
+          s.broken.clear()
+
+          await Bus.publish(Event.Updated, {})
+          return true
+        })
+      })
+
       const hasClients = Effect.fn("LSP.hasClients")(function* (file: string) {
         const s = yield* InstanceState.get(state)
         return yield* Effect.promise(async () => {
@@ -347,7 +442,7 @@ export namespace LSP {
             if (server.extensions.length && !server.extensions.includes(extension)) continue
             const root = await server.root(file)
             if (!root) continue
-            if (s.broken.has(root + server.id)) continue
+            if (s.broken.has(keyFor(root, server.id))) continue
             return true
           }
           return false
@@ -490,6 +585,8 @@ export namespace LSP {
       return Service.of({
         init,
         status,
+        kill,
+        killAll,
         hasClients,
         touchFile,
         diagnostics,
@@ -513,6 +610,10 @@ export namespace LSP {
   export const init = async () => runPromise((svc) => svc.init())
 
   export const status = async () => runPromise((svc) => svc.status())
+
+  export const kill = async (name: string) => runPromise((svc) => svc.kill(name))
+
+  export const killAll = async () => runPromise((svc) => svc.killAll())
 
   export const hasClients = async (file: string) => runPromise((svc) => svc.hasClients(file))
 
