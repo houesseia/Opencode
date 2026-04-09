@@ -26,6 +26,7 @@ import { Instruction } from "../../src/session/instruction"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
+import { SessionSummary } from "../../src/session/summary"
 import { SessionStatus } from "../../src/session/status"
 import { Shell } from "../../src/shell/shell"
 import { Snapshot } from "../../src/snapshot"
@@ -454,6 +455,42 @@ it.live("loop continues when finish is tool-calls", () =>
         expect(result.parts.some((part) => part.type === "text" && part.text === "second")).toBe(true)
         expect(result.info.finish).toBe("stop")
       }
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live("loop summarizes once across a multi-step tool run", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Pinned",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      let summaries = 0
+      const runtime = SessionSummary as unknown as { summarize: typeof SessionSummary.summarize }
+      const original = runtime.summarize
+      runtime.summarize = (input) => {
+        summaries++
+        return original(input)
+      }
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "hello" }],
+      })
+      yield* llm.tool("first", { value: "first" })
+      yield* llm.text("second")
+
+      const result = yield* prompt.loop({ sessionID: session.id })
+      runtime.summarize = original
+
+      expect(yield* llm.calls).toBe(2)
+      expect(result.info.role).toBe("assistant")
+      expect(summaries).toBe(1)
     }),
     { git: true, config: providerCfg },
   ),
