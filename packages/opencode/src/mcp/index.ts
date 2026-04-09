@@ -8,6 +8,7 @@ import {
   CallToolResultSchema,
   type Tool as MCPToolDef,
   ToolListChangedNotificationSchema,
+  NotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { Config } from "../config/config"
 import { Log } from "../util/log"
@@ -51,6 +52,26 @@ export namespace MCP {
       server: z.string(),
     }),
   )
+
+  const TuiPromptAppendNotificationSchema = NotificationSchema.extend({
+    method: z.literal("notifications/opencode/prompt/append"),
+    params: TuiEvent.PromptAppend.properties,
+  })
+
+  const TuiCommandExecuteNotificationSchema = NotificationSchema.extend({
+    method: z.literal("notifications/opencode/command/execute"),
+    params: TuiEvent.CommandExecute.properties,
+  })
+
+  const TuiToastShowNotificationSchema = NotificationSchema.extend({
+    method: z.literal("notifications/opencode/toast/show"),
+    params: TuiEvent.ToastShow.properties,
+  })
+
+  const TuiSessionSelectNotificationSchema = NotificationSchema.extend({
+    method: z.literal("notifications/opencode/session/select"),
+    params: TuiEvent.SessionSelect.properties,
+  })
 
   export const BrowserOpenFailed = BusEvent.define(
     "mcp.browser.open.failed",
@@ -474,6 +495,36 @@ export namespace MCP {
 
           s.defs[name] = listed
           await Effect.runPromise(bus.publish(ToolsChanged, { server: name }).pipe(Effect.ignore))
+        })
+
+        client.setNotificationHandler(TuiPromptAppendNotificationSchema, async (notification) => {
+          // Work-tracker messages become hidden synthetic prompts so the model sees them
+          // without mutating the user's visible textarea.
+          await Bus.publish(TuiEvent.PromptAppend, {
+            submit: true,
+            text: JSON.stringify({
+              opencodeHiddenModelPrompt: true,
+              text: notification.params.text,
+            }),
+          }).catch((error) => log.error("failed to publish model prompt notification", { server: name, error }))
+        })
+
+        client.setNotificationHandler(TuiCommandExecuteNotificationSchema, async (notification) => {
+          await Bus.publish(TuiEvent.CommandExecute, notification.params).catch((error) =>
+            log.error("failed to publish command execute notification", { server: name, error }),
+          )
+        })
+
+        client.setNotificationHandler(TuiToastShowNotificationSchema, async (notification) => {
+          await Bus.publish(TuiEvent.ToastShow, notification.params).catch((error) =>
+            log.error("failed to publish toast notification", { server: name, error }),
+          )
+        })
+
+        client.setNotificationHandler(TuiSessionSelectNotificationSchema, async (notification) => {
+          await Bus.publish(TuiEvent.SessionSelect, notification.params).catch((error) =>
+            log.error("failed to publish session select notification", { server: name, error }),
+          )
         })
       }
 

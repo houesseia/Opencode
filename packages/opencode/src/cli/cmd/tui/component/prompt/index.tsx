@@ -115,17 +115,115 @@ export function Prompt(props: PromptProps) {
   const agentStyleId = syntax().getStyleId("extmark.agent")!
   const pasteStyleId = syntax().getStyleId("extmark.paste")!
   let promptPartTypeId = 0
+  // Hidden work-tracker messages are delivered as synthetic model prompts.
+  const hiddenPromptQueue = new Map<string, string[]>()
+  const hiddenPromptInFlight = new Set<string>()
 
-  sdk.event.on(TuiEvent.PromptAppend.type, (evt) => {
-    if (!input || input.isDestroyed) return
-    input.insertText(evt.properties.text)
-    setTimeout(() => {
-      // setTimeout is a workaround and needs to be addressed properly
+  function decodeHiddenModelPrompt(text: string) {
+    try {
+      const parsed = JSON.parse(text) as { opencodeHiddenModelPrompt?: boolean; text?: unknown }
+      if (parsed?.opencodeHiddenModelPrompt === true && typeof parsed.text === "string") {
+        return parsed.text
+      }
+    } catch {
+      // Ignore JSON parse failures; normal prompt text should fall through.
+    }
+
+    return undefined
+  }
+
+  const drainHiddenPromptQueue = async (sessionID = props.sessionID) => {
+    if (!sessionID) return
+    if (hiddenPromptInFlight.has(sessionID)) return
+
+    const queue = hiddenPromptQueue.get(sessionID)
+    if (!queue || queue.length === 0) return
+
+    hiddenPromptInFlight.add(sessionID)
+    try {
+      while (queue.length > 0) {
+        const text = queue.shift()
+        if (!text) continue
+
+        const agent = local.agent.current()
+        const model = local.model.current()
+
+        await sdk.client.session
+          .prompt({
+            sessionID,
+            agent: agent.name,
+            ...(model ? { model } : {}),
+            variant: local.model.variant.current(),
+            parts: [
+              {
+                type: "text",
+                text,
+                synthetic: true,
+              },
+            ],
+          })
+          .catch((error) => {
+            console.error("failed to deliver hidden model prompt", error)
+          })
+      }
+    } finally {
+      hiddenPromptInFlight.delete(sessionID)
+
+      if (queue.length === 0) {
+        hiddenPromptQueue.delete(sessionID)
+      }
+
+      if (queue.length > 0) {
+        void drainHiddenPromptQueue(sessionID)
+      }
+    }
+  }
+
+  createEffect(() => {
+    if (props.sessionID) {
+      void drainHiddenPromptQueue(props.sessionID)
+    }
+  })
+
+  onMount(() => {
+    const unsubscribePromptAppend = sdk.event.on(TuiEvent.PromptAppend.type, (evt) => {
+      const hiddenText = decodeHiddenModelPrompt(evt.properties.text)
+      if (hiddenText) {
+        const sessionID = props.sessionID
+        if (!sessionID) return
+
+        const queue = hiddenPromptQueue.get(sessionID) ?? []
+        queue.push(hiddenText)
+        hiddenPromptQueue.set(sessionID, queue)
+        void drainHiddenPromptQueue(sessionID)
+        return
+      }
+
       if (!input || input.isDestroyed) return
-      input.getLayoutNode().markDirty()
-      input.gotoBufferEnd()
-      renderer.requestRender()
-    }, 0)
+      const shouldSubmit = Boolean((evt.properties as { submit?: boolean }).submit)
+
+      input.insertText(evt.properties.text)
+      setStore("prompt", "input", input.plainText)
+      autocomplete.onInput(input.plainText)
+
+      setTimeout(() => {
+        if (!input || input.isDestroyed) return
+        input.focus()
+        input.getLayoutNode().markDirty()
+        input.gotoBufferEnd()
+        renderer.requestRender()
+
+        if (shouldSubmit) {
+          setTimeout(() => {
+            void submit()
+          }, 100)
+        }
+      }, 0)
+    })
+
+    onCleanup(() => {
+      unsubscribePromptAppend()
+    })
   })
 
   createEffect(() => {
