@@ -264,7 +264,7 @@ describe("Runner", () => {
       const fiber = yield* runner.ensureRunning(Effect.never.pipe(Effect.as("x"))).pipe(Effect.forkChild)
       yield* Effect.sleep("10 millis")
 
-      const exit = yield* runner.startShell(Effect.succeed("nope")).pipe(Effect.exit)
+      const exit = yield* runner.startShell(() => Effect.succeed("nope")).pipe(Effect.exit)
       expect(Exit.isFailure(exit)).toBe(true)
 
       yield* runner.cancel
@@ -508,6 +508,7 @@ describe("Runner", () => {
             Effect.runFork(Ref.set(abortTriggered, true))
           }, { once: true })
           yield* Effect.never
+          return "should-not-reach" as const
         })
 
       const sh = yield* runner.startShell(work).pipe(Effect.forkChild)
