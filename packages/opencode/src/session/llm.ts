@@ -171,6 +171,7 @@ export namespace LLM {
       {
         sessionID: input.sessionID,
         agent: input.agent.name,
+        parentAgent: input.user.parentAgent,
         model: input.model,
         provider,
         message: input.user,
@@ -191,6 +192,7 @@ export namespace LLM {
       {
         sessionID: input.sessionID,
         agent: input.agent.name,
+        parentAgent: input.user.parentAgent,
         model: input.model,
         provider,
         message: input.user,
