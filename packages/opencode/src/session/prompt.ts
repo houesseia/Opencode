@@ -1278,9 +1278,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           for (const [t, enabled] of Object.entries(input.tools ?? {})) {
             permissions.push({ permission: t, action: enabled ? "allow" : "deny", pattern: "*" })
           }
-          if (permissions.length > 0) {
-            session.permission = permissions
-            yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
+          const next = [
+            ...(session.permission ?? []).filter(
+              (item) => !permissions.some((rule) => rule.permission === item.permission && rule.pattern === item.pattern),
+            ),
+            ...permissions,
+          ]
+          if (next.length > 0) {
+            session.permission = next
+            yield* sessions.setPermission({ sessionID: session.id, permission: next })
           }
 
           if (input.noReply === true) return message
