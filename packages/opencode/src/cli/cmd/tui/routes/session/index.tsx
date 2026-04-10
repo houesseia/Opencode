@@ -216,18 +216,7 @@ export function Session() {
   })
 
   let scroll: ScrollBoxRenderable
-<!--   let prompt: PromptRef
-  const args = useArgs()
-  onMount(() => {
-    if (once) return
-    const isSpecificSession = !!args.continue || !!args.sessionID
-    if (args.prompt && isSpecificSession) {
-      prompt.set({ input: args.prompt, parts: [] })
-      once = true
-      prompt.submit()
-    }
-  }) -->
-  
+
   let prompt: PromptRef | undefined
   const bind = (r: PromptRef | undefined) => {
     prompt = r
@@ -235,6 +224,9 @@ export function Session() {
     if (seeded || !route.initialPrompt || !r) return
     seeded = true
     r.set(route.initialPrompt)
+    if (route.autoSubmit) {
+      r.submit()
+    }
   }
   const keybind = useKeybind()
   const dialog = useDialog()
