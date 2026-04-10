@@ -208,21 +208,21 @@ test("changing new session keybind works", async ({ page, sdk, gotoSession }) =>
     await keybindButton.click()
     await expect(keybindButton).toHaveText(/press/i)
 
-    await page.keyboard.press(`${modKey}+Shift+KeyN`)
+    await page.keyboard.press(`${modKey}+Shift+KeyY`)
     await page.waitForTimeout(100)
 
     const newKeybind = await keybindButton.textContent()
-    expect(newKeybind).toContain("N")
+    expect(newKeybind).toContain("Y")
 
     const stored = await page.evaluate(() => {
       const raw = localStorage.getItem("settings.v3")
       return raw ? JSON.parse(raw) : null
     })
-    expect(stored?.keybinds?.["session.new"]).toBe("mod+shift+n")
+    expect(stored?.keybinds?.["session.new"]).toBe("mod+shift+y")
 
     await closeDialog(page, dialog)
 
-    await page.keyboard.press(`${modKey}+Shift+N`)
+    await page.keyboard.press(`${modKey}+Shift+Y`)
     await page.waitForTimeout(200)
 
     const newUrl = page.url()
