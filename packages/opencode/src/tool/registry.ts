@@ -106,18 +106,51 @@ export namespace ToolRegistry {
         Effect.fn("ToolRegistry.state")(function* (ctx) {
           const custom: Tool.Def[] = []
 
+          // custom tools can load a different zod instance whose per-instance
+          // .describe()/.meta() registry won't survive z.toJSONSchema(). walk
+          // schemas once and copy metadata into this runtime's registry.
+          function rehydrateZodMeta(value: unknown, seen = new WeakSet<object>()): void {
+            if (!value || typeof value !== "object" || seen.has(value)) return
+            seen.add(value)
+
+            if ("_zod" in value) {
+              const schema = value as z.ZodType
+              const metaFn = Reflect.get(schema, "meta")
+              const meta = metaFn instanceof Function ? Reflect.apply(metaFn, schema, []) : undefined
+              const base = {} as Record<string, unknown>
+              if (meta && typeof meta === "object" && !("_zod" in meta))
+                Object.assign(base, meta as Record<string, unknown>)
+              const description = Reflect.get(schema, "description")
+              if (typeof description === "string" && base.description === undefined) base.description = description
+              if (Object.keys(base).length > 0) z.globalRegistry.add(schema, base)
+              rehydrateZodMeta(Reflect.get(Reflect.get(schema, "_zod") as object, "def"), seen)
+              return
+            }
+
+            const items = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>)
+            for (const item of items) rehydrateZodMeta(item, seen)
+          }
+
           function fromPlugin(id: string, def: ToolDefinition): Tool.Def {
+            for (const value of Object.values(def.args)) rehydrateZodMeta(value)
+            const parameters = z.object(def.args)
             return {
               id,
-              parameters: z.object(def.args),
+              parameters,
               description: def.description,
               execute: async (args, toolCtx) => {
+                const validated = parameters.safeParse(args)
+                if (!validated.success)
+                  throw new Error(
+                    `The ${id} tool was called with invalid arguments: ${validated.error}.\nPlease rewrite the input so it satisfies the expected schema.`,
+                  )
+
                 const pluginCtx: PluginToolContext = {
                   ...toolCtx,
                   directory: ctx.directory,
                   worktree: ctx.worktree,
                 }
-                const result = await def.execute(args as any, pluginCtx)
+                const result = await def.execute(validated.data as any, pluginCtx)
                 const out = await Truncate.output(result, {}, await Agent.get(toolCtx.agent))
                 return {
                   title: "",
