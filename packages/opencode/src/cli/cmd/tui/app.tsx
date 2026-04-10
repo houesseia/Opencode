@@ -372,6 +372,13 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
   })
 
   const args = useArgs()
+  const seedInitalPrompt = () =>
+    args.prompt
+      ? {
+          initialPrompt: { input: args.prompt, parts: [] },
+          autoSubmit: true,
+        }
+      : {}
   onMount(() => {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
@@ -387,12 +394,10 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
       }
       // Handle --session without --fork immediately (fork is handled in createEffect below)
       if (args.sessionID && !args.fork) {
-        const initialPrompt = args.prompt ? { input: args.prompt, parts: [] } : undefined
         route.navigate({
           type: "session",
           sessionID: args.sessionID,
-          initialPrompt,
-          autoSubmit: true, // auto-submit the prompt
+          ...seedInitalPrompt(),
         })
       }
     })
@@ -407,17 +412,16 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
       .find((x) => x.parentID === undefined)?.id
     if (match) {
       continued = true
-      const initialPrompt = args.prompt ? { input: args.prompt, parts: [] } : undefined
       if (args.fork) {
         sdk.client.session.fork({ sessionID: match }).then((result) => {
           if (result.data?.id) {
-            route.navigate({ type: "session", sessionID: result.data.id, initialPrompt, autoSubmit: true })
+            route.navigate({ type: "session", sessionID: result.data.id, ...seedInitalPrompt() })
           } else {
             toast.show({ message: "Failed to fork session", variant: "error" })
           }
         })
       } else {
-        route.navigate({ type: "session", sessionID: match, initialPrompt, autoSubmit: true })
+        route.navigate({ type: "session", sessionID: match, ...seedInitalPrompt() })
       }
     }
   })
@@ -431,7 +435,7 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
     forked = true
     sdk.client.session.fork({ sessionID: args.sessionID }).then((result) => {
       if (result.data?.id) {
-        route.navigate({ type: "session", sessionID: result.data.id })
+        route.navigate({ type: "session", sessionID: result.data.id, ...seedInitalPrompt() })
       } else {
         toast.show({ message: "Failed to fork session", variant: "error" })
       }

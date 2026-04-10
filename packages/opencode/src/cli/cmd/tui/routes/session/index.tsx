@@ -113,9 +113,6 @@ function use() {
   return ctx
 }
 
-// TODO: what is the best way to do this?
-let once = false
-
 export function Session() {
   const route = useRouteData("session")
   const { navigate } = useRoute()
@@ -216,7 +213,6 @@ export function Session() {
   })
 
   let scroll: ScrollBoxRenderable
-
   let prompt: PromptRef | undefined
   const bind = (r: PromptRef | undefined) => {
     prompt = r
@@ -224,7 +220,7 @@ export function Session() {
     if (seeded || !route.initialPrompt || !r) return
     seeded = true
     r.set(route.initialPrompt)
-    if (route.autoSubmit) {
+    if (route.autoSubmit && route.initialPrompt.input) {
       r.submit()
     }
   }
