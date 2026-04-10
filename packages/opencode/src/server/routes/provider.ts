@@ -56,8 +56,10 @@ export const ProviderRoutes = lazy(() =>
           mapValues(filteredProviders, (x) => Provider.fromModelsDevProvider(x)),
           connected,
         )
+        const compact = c.req.query("compact") === "true"
+        const all = Object.values(providers)
         return c.json({
-          all: Object.values(providers),
+          all: compact ? all.map(({ models, ...rest }) => ({ ...rest, models: [] })) : all,
           default: mapValues(providers, (item) => Provider.sort(Object.values(item.models))[0].id),
           connected: Object.keys(connected),
         })

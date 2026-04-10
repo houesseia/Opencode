@@ -191,6 +191,15 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, app: Hono = new Hono()
       }),
       async (c) => {
         const commands = await Command.list()
+        if (c.req.query("compact") === "true") {
+          return c.json(
+            commands.map((cmd) => {
+              const entry = { ...cmd } as Record<string, unknown>
+              delete entry.content
+              return entry
+            }),
+          )
+        }
         return c.json(commands)
       },
     )
@@ -213,7 +222,18 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, app: Hono = new Hono()
       }),
       async (c) => {
         const modes = await Agent.list()
-        return c.json(modes)
+        const fields = c.req.query("fields")
+        if (!fields) return c.json(modes)
+        const allowed = new Set(fields.split(","))
+        return c.json(
+          modes.map((a: Record<string, unknown>) => {
+            const filtered: Record<string, unknown> = {}
+            for (const k of Object.keys(a)) {
+              if (allowed.has(k)) filtered[k] = a[k]
+            }
+            return filtered
+          }),
+        )
       },
     )
     .get(
@@ -235,6 +255,9 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, app: Hono = new Hono()
       }),
       async (c) => {
         const skills = await Skill.all()
+        if (c.req.query("compact") === "true") {
+          return c.json(skills.map(({ content, ...rest }) => rest))
+        }
         return c.json(skills)
       },
     )
@@ -299,11 +322,15 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, app: Hono = new Hono()
           return c.json({ error: "Not Found" }, 404)
         }
       } else {
-        const response = await proxy(`https://app.opencode.ai${path}`, {
+        const req = new URL(c.req.url)
+        const base = new URL(Flag.OPENCODE_WEB_URL ?? "https://app.opencode.ai")
+        const url = new URL(path, base)
+        url.search = req.search
+        const response = await proxy(url.toString(), {
           ...c.req,
           headers: {
             ...c.req.raw.headers,
-            host: "app.opencode.ai",
+            host: url.host,
           },
         })
         const match = response.headers.get("content-type")?.includes("text/html")
