@@ -1,0 +1,5 @@
+scenario: todo write-read consistency
+session: ses_287d14055ffeEn8ne3mpv1lMHS
+todos: [{"content":"one","status":"pending","priority":"high"},{"content":"two","status":"completed","priority":"low"}]
+shard_rows: 2
+global_rows: 0

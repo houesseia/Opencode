@@ -1,0 +1,7 @@
+scenario: cold-cache recovery
+session: ses_287d14241ffetIbAV6VUhKD2B7
+message: msg_d782ebde0001liSr22HIx1JSTd
+file: /tmp/opencode-test-data-2039081/share/opencode/sessions/ses_287d14241ffetIbAV6VUhKD2B7.db
+has_session: true
+shard_message: msg_d782ebde0001liSr22HIx1JSTd
+global_message: missing
