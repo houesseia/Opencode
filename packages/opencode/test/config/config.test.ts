@@ -718,6 +718,135 @@ Nested command template`,
   })
 })
 
+test("loads commands from project commands directory when opencode.json exists", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Filesystem.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+
+      const commands = path.join(dir, "commands")
+      await fs.mkdir(commands, { recursive: true })
+      await Filesystem.write(
+        path.join(commands, "test.md"),
+        `---
+description: Test command
+---
+Command from project root`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const config = await Config.get()
+      expect(config.command?.["test"]).toEqual({
+        description: "Test command",
+        template: "Command from project root",
+      })
+    },
+  })
+})
+
+test("prefers commands directory over command directory for duplicate names", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Filesystem.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+
+      await fs.mkdir(path.join(dir, "command"), { recursive: true })
+      await fs.mkdir(path.join(dir, "commands"), { recursive: true })
+
+      await Filesystem.write(
+        path.join(dir, "command", "dup.md"),
+        `---
+description: Test command
+---
+From command dir`,
+      )
+
+      await Filesystem.write(
+        path.join(dir, "commands", "dup.md"),
+        `---
+description: Test command
+---
+From commands dir`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const config = await Config.get()
+      expect(config.command?.["dup"]).toEqual({
+        description: "Test command",
+        template: "From commands dir",
+      })
+    },
+  })
+})
+
+test("prefers OPENCODE_CONFIG_DIR commands over project commands on collision", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Filesystem.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+
+      const cfg = path.join(dir, "cfg")
+      await fs.mkdir(path.join(dir, "commands"), { recursive: true })
+      await fs.mkdir(path.join(cfg, "commands"), { recursive: true })
+
+      await Filesystem.write(
+        path.join(dir, "commands", "dup.md"),
+        `---
+description: Test command
+---
+From project commands`,
+      )
+
+      await Filesystem.write(
+        path.join(cfg, "commands", "dup.md"),
+        `---
+description: Test command
+---
+From OPENCODE_CONFIG_DIR commands`,
+      )
+    },
+  })
+
+  const prev = process.env.OPENCODE_CONFIG_DIR
+  process.env.OPENCODE_CONFIG_DIR = path.join(tmp.path, "cfg")
+
+  try {
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const config = await Config.get()
+        expect(config.command?.["dup"]).toEqual({
+          description: "Test command",
+          template: "From OPENCODE_CONFIG_DIR commands",
+        })
+      },
+    })
+  } finally {
+    if (prev === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = prev
+  }
+})
+
 test("updates config and writes to file", async () => {
   await using tmp = await tmpdir()
   await Instance.provide({

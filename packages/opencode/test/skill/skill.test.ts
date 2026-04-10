@@ -1,6 +1,7 @@
 import { afterEach, test, expect } from "bun:test"
 import { Skill } from "../../src/skill"
 import { Instance } from "../../src/project/instance"
+import { Log } from "../../src/util/log"
 import { tmpdir } from "../fixture/fixture"
 import path from "path"
 import fs from "fs/promises"
@@ -22,6 +23,19 @@ description: A global skill from ~/.claude/skills for testing.
 # Global Test Skill
 
 This skill is loaded from the global home directory.
+`,
+  )
+}
+
+async function createSkill(file: string, name: string, desc: string) {
+  await Bun.write(
+    file,
+    `---
+name: ${name}
+description: ${desc}
+---
+
+# ${name}
 `,
   )
 }
@@ -329,6 +343,223 @@ description: A skill in the .agents/skills directory.
       expect(skills.find((s) => s.name === "agent-skill")).toBeDefined()
     },
   })
+})
+
+test("duplicate skill: .agents overrides .claude", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await createSkill(path.join(dir, ".claude", "skills", "dup", "SKILL.md"), "dup", "from-claude")
+      await createSkill(path.join(dir, ".agents", "skills", "dup", "SKILL.md"), "dup", "from-agents")
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-agents")
+      expect(skill?.location).toContain(path.join(".agents", "skills", "dup", "SKILL.md"))
+    },
+  })
+})
+
+test("duplicate skill: .opencode overrides .agents", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await createSkill(path.join(dir, ".agents", "skills", "dup", "SKILL.md"), "dup", "from-agents")
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-opencode")
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-opencode")
+      expect(skill?.location).toContain(path.join(".opencode", "skills", "dup", "SKILL.md"))
+    },
+  })
+})
+
+test("duplicate skill: .opencode overrides .claude", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await createSkill(path.join(dir, ".claude", "skills", "dup", "SKILL.md"), "dup", "from-claude")
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-opencode")
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-opencode")
+      expect(skill?.location).toContain(path.join(".opencode", "skills", "dup", "SKILL.md"))
+    },
+  })
+})
+
+test("duplicate skill: .opencode/skills overrides .opencode/skill", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await createSkill(path.join(dir, ".opencode", "skill", "dup", "SKILL.md"), "dup", "from-singular")
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-plural")
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-plural")
+      expect(skill?.location).toContain(path.join(".opencode", "skills", "dup", "SKILL.md"))
+    },
+  })
+})
+
+test("duplicate skill: project .claude overrides global .claude", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const home = path.join(dir, "home")
+      await createSkill(path.join(home, ".claude", "skills", "dup", "SKILL.md"), "dup", "from-global")
+      await createSkill(path.join(dir, ".claude", "skills", "dup", "SKILL.md"), "dup", "from-project")
+    },
+  })
+
+  const prev = process.env.OPENCODE_TEST_HOME
+  process.env.OPENCODE_TEST_HOME = path.join(tmp.path, "home")
+  try {
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const skill = await Skill.get("dup")
+        expect(skill?.description).toBe("from-project")
+        expect(skill?.location).toContain(path.join(tmp.path, ".claude", "skills", "dup", "SKILL.md"))
+      },
+    })
+  } finally {
+    if (prev === undefined) delete process.env.OPENCODE_TEST_HOME
+    else process.env.OPENCODE_TEST_HOME = prev
+  }
+})
+
+test("duplicate skill: project .agents overrides global .agents", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const home = path.join(dir, "home")
+      await createSkill(path.join(home, ".agents", "skills", "dup", "SKILL.md"), "dup", "from-global")
+      await createSkill(path.join(dir, ".agents", "skills", "dup", "SKILL.md"), "dup", "from-project")
+    },
+  })
+
+  const prev = process.env.OPENCODE_TEST_HOME
+  process.env.OPENCODE_TEST_HOME = path.join(tmp.path, "home")
+  try {
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const skill = await Skill.get("dup")
+        expect(skill?.description).toBe("from-project")
+        expect(skill?.location).toContain(path.join(tmp.path, ".agents", "skills", "dup", "SKILL.md"))
+      },
+    })
+  } finally {
+    if (prev === undefined) delete process.env.OPENCODE_TEST_HOME
+    else process.env.OPENCODE_TEST_HOME = prev
+  }
+})
+
+test("duplicate skill: OPENCODE_CONFIG_DIR overrides .opencode", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      const cfg = path.join(dir, "cfg")
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-opencode")
+      await createSkill(path.join(cfg, "skills", "dup", "SKILL.md"), "dup", "from-config-dir")
+    },
+  })
+
+  const prev = process.env.OPENCODE_CONFIG_DIR
+  process.env.OPENCODE_CONFIG_DIR = path.join(tmp.path, "cfg")
+  try {
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const skill = await Skill.get("dup")
+        expect(skill?.description).toBe("from-config-dir")
+        expect(skill?.location).toContain(path.join(tmp.path, "cfg", "skills", "dup", "SKILL.md"))
+      },
+    })
+  } finally {
+    if (prev === undefined) delete process.env.OPENCODE_CONFIG_DIR
+    else process.env.OPENCODE_CONFIG_DIR = prev
+  }
+})
+
+test("duplicate skill: skills.paths overrides config directories", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          skills: {
+            paths: ["./extra-skills"],
+          },
+        }),
+      )
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-opencode")
+      await createSkill(path.join(dir, "extra-skills", "dup", "SKILL.md"), "dup", "from-path")
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-path")
+      expect(skill?.location).toContain(path.join("extra-skills", "dup", "SKILL.md"))
+    },
+  })
+})
+
+test("duplicate skill logs warning", async () => {
+  await using tmp = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await createSkill(path.join(dir, ".claude", "skills", "dup", "SKILL.md"), "dup", "from-claude")
+      await createSkill(path.join(dir, ".agents", "skills", "dup", "SKILL.md"), "dup", "from-agents")
+      await createSkill(path.join(dir, ".opencode", "skills", "dup", "SKILL.md"), "dup", "from-opencode")
+    },
+  })
+
+  const file = Log.file()
+  const prev = await fs.readFile(file, "utf8").catch(() => "")
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const skill = await Skill.get("dup")
+      expect(skill?.description).toBe("from-opencode")
+    },
+  })
+
+  await Bun.sleep(20)
+  const next = await fs.readFile(file, "utf8").catch(() => "")
+  const tail = next.slice(prev.length)
+  expect(tail).toContain("duplicate skill name")
+  expect(tail).toContain("shadowed=")
+  expect(tail).toContain("active=")
+  expect(tail).toContain(path.join(".claude", "skills", "dup", "SKILL.md"))
+  expect(tail).toContain(path.join(".agents", "skills", "dup", "SKILL.md"))
+  expect(tail).toContain(path.join(".opencode", "skills", "dup", "SKILL.md"))
 })
 
 test("properly resolves directories that skills live in", async () => {
