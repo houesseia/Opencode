@@ -386,7 +386,7 @@ export namespace Config {
         .optional()
         .describe("Timeout in ms for MCP server requests. Defaults to 5000 (5 seconds) if not specified."),
     })
-    .strict()
+    .passthrough()
     .meta({
       ref: "McpLocalConfig",
     })
@@ -404,7 +404,7 @@ export namespace Config {
         .optional()
         .describe("OAuth redirect URI (default: http://127.0.0.1:19876/mcp/oauth/callback)."),
     })
-    .strict()
+    .passthrough()
     .meta({
       ref: "McpOAuthConfig",
     })
@@ -429,7 +429,7 @@ export namespace Config {
         .optional()
         .describe("Timeout in ms for MCP server requests. Defaults to 5000 (5 seconds) if not specified."),
     })
-    .strict()
+    .passthrough()
     .meta({
       ref: "McpRemoteConfig",
     })
@@ -1001,7 +1001,7 @@ export namespace Config {
               .object({
                 enabled: z.boolean(),
               })
-              .strict(),
+              .passthrough(),
           ]),
         )
         .optional()
