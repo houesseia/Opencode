@@ -30,6 +30,14 @@ export type PluginInput = {
   directory: string
   worktree: string
   serverUrl: URL
+  /**
+   * Ensures the opencode HTTP server is listening and returns its URL.
+   * Plugins that ship CLI binaries (e.g. `oc`) that need to call back into
+   * opencode via HTTP should call this during init so `OPENCODE_SERVER_URL`
+   * is set in bash child processes before any scripts run.
+   * Safe to call multiple times — the server is started at most once per process.
+   */
+  startServer: () => Promise<URL>
   $: BunShell
 }
 
@@ -234,9 +242,16 @@ export interface Hooks {
     output: { args: any },
   ) => Promise<void>
   "shell.env"?: (
-    input: { cwd: string; sessionID?: string; callID?: string },
+    input: { cwd: string; sessionID?: string; callID?: string; messageID?: string; agent?: string },
     output: { env: Record<string, string> },
   ) => Promise<void>
+  /**
+   * Register command names that should disable bash timeout.
+   * Plugins shipping CLI binaries that call back into OpenCode should
+   * register their command names here so scripts using them can run
+   * indefinitely instead of being killed after the default 2-minute timeout.
+   */
+  "bash.commands"?: (input: {}, output: { noTimeout: string[] }) => Promise<void>
   "tool.execute.after"?: (
     input: { tool: string; sessionID: string; callID: string; args: any },
     output: {
