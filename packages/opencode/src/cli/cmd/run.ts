@@ -644,22 +644,26 @@ export const RunCommand = cmd({
         process.exit(1)
       })
 
+      const resolved = await Provider.resolveSelection(args.model, args.variant)
+      const model = resolved.model
+      const variant = resolved.variant
+
       if (args.command) {
         await sdk.session.command({
           sessionID,
           agent,
-          model: args.model,
+          model,
           command: args.command,
           arguments: message,
-          variant: args.variant,
+          variant,
         })
       } else {
-        const model = args.model ? Provider.parseModel(args.model) : undefined
+        const modelObj = model ? Provider.parseModel(model) : undefined
         await sdk.session.prompt({
           sessionID,
           agent,
-          model,
-          variant: args.variant,
+          model: modelObj,
+          variant,
           parts: [...files, { type: "text", text: message }],
         })
       }

@@ -1697,6 +1697,50 @@ export namespace Provider {
     return runPromise((svc) => svc.defaultModel())
   }
 
+  const FREE = "free"
+  export const ANY = "any"
+
+  function free(model: Model) {
+    const extra = model.cost.experimentalOver200K
+    return (
+      model.providerID === ProviderID.opencode &&
+      model.cost.input === 0 &&
+      model.cost.output === 0 &&
+      model.cost.cache.read === 0 &&
+      model.cost.cache.write === 0 &&
+      (!extra || (extra.input === 0 && extra.output === 0 && extra.cache.read === 0 && extra.cache.write === 0))
+    )
+  }
+
+  function listed(model: Model) {
+    return model.id === "big-pickle" || model.id.endsWith("-free")
+  }
+
+  function variants(model: Model) {
+    return Object.keys(model.variants ?? {})
+      .toSorted()
+      .filter((item) => item !== "default")
+  }
+
+  export async function resolveSelection(model?: string, variant?: string) {
+    if (!model) return { model, variant }
+    if (model !== FREE) return { model, variant }
+    const provider = (await list())[ProviderID.opencode]
+    const models = sort(Object.values(provider?.models ?? {}).filter((item) => free(item) && listed(item)))
+    const pick = models[Math.floor(Math.random() * models.length)]
+    if (!pick) throw new Error("No free opencode models found")
+    const next = variant === "any" ? variants(pick) : []
+    const value = variant !== "any" ? variant : next[Math.floor(Math.random() * next.length)]
+    return {
+      model: `${pick.providerID}/${pick.id}`,
+      variant: value,
+    }
+  }
+
+  export async function resolveModel(model: string) {
+    return (await resolveSelection(model)).model!
+  }
+
   const priority = ["gpt-5", "claude-sonnet-4", "big-pickle", "gemini-3-pro"]
   export function sort<T extends { id: string }>(models: T[]) {
     return sortBy(
