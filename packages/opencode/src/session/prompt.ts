@@ -368,6 +368,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           callID: options.toolCallId,
           extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps },
           agent: input.agent.name,
+          parentAgent: input.parentAgent,
           messages: input.messages,
           metadata: (val) =>
             input.processor.updateToolCall(options.toolCallId, (match) => {
@@ -1488,8 +1489,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 tools: lastUser.tools,
                 processor: handle,
                 bypassAgentCheck,
-                messages: msgs,
                 parentAgent: lastUser.parentAgent,
+                messages: msgs,
               })
 
               if (lastUser.format?.type === "json_schema") {
