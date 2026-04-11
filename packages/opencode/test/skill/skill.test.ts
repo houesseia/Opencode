@@ -40,6 +40,16 @@ description: ${desc}
   )
 }
 
+async function wait(file: string, prev: string, text: string) {
+  for (const _ of Array.from({ length: 50 })) {
+    const next = await fs.readFile(file, "utf8").catch(() => "")
+    const tail = next.slice(prev.length)
+    if (tail.includes(text)) return tail
+    await Bun.sleep(10)
+  }
+  return (await fs.readFile(file, "utf8").catch(() => "")).slice(prev.length)
+}
+
 test("discovers skills from .opencode/skill/ directory", async () => {
   await using tmp = await tmpdir({
     git: true,
@@ -551,9 +561,7 @@ test("duplicate skill logs warning", async () => {
     },
   })
 
-  await Bun.sleep(20)
-  const next = await fs.readFile(file, "utf8").catch(() => "")
-  const tail = next.slice(prev.length)
+  const tail = await wait(file, prev, "duplicate skill name")
   expect(tail).toContain("duplicate skill name")
   expect(tail).toContain("shadowed=")
   expect(tail).toContain("active=")
