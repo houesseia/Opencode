@@ -5,6 +5,7 @@ import { MCP } from "../../mcp"
 import { Config } from "../../config/config"
 import { errors } from "../error"
 import { lazy } from "../../util/lazy"
+import { McpAppRoutes } from "./mcp-app"
 
 export const McpRoutes = lazy(() =>
   new Hono()
@@ -221,5 +222,6 @@ export const McpRoutes = lazy(() =>
         await MCP.disconnect(name)
         return c.json(true)
       },
-    ),
+    )
+    .route("/app", McpAppRoutes()),
 )

@@ -57,6 +57,11 @@ import type {
   LspStatusResponses,
   McpAddErrors,
   McpAddResponses,
+  McpAppListResponses,
+  McpAppResourceErrors,
+  McpAppResourceResponses,
+  McpAppToolCallErrors,
+  McpAppToolCallResponses,
   McpAuthAuthenticateErrors,
   McpAuthAuthenticateResponses,
   McpAuthCallbackErrors,
@@ -3312,6 +3317,117 @@ export class Auth2 extends HeyApiClient {
   }
 }
 
+export class App2 extends HeyApiClient {
+  /**
+   * List MCP App tools
+   *
+   * List all MCP tools that declare a UI resource via _meta.ui.resourceUri.
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpAppListResponses, unknown, ThrowOnError>({
+      url: "/mcp/app",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Get MCP App HTML resource
+   *
+   * Fetch and cache the HTML bundle for a ui:// resource URI.
+   */
+  public resource<ThrowOnError extends boolean = false>(
+    parameters: {
+      directory?: string
+      workspace?: string
+      uri: string
+      server: string
+      force?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "uri" },
+            { in: "query", key: "server" },
+            { in: "query", key: "force" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<McpAppResourceResponses, McpAppResourceErrors, ThrowOnError>({
+      url: "/mcp/app/resource",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Proxy tool call from MCP App iframe
+   *
+   * Forward a tools/call request from an MCP App iframe to the originating MCP server.
+   */
+  public toolCall<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      server?: string
+      name?: string
+      arguments?: {
+        [key: string]: unknown
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "server" },
+            { in: "body", key: "name" },
+            { in: "body", key: "arguments" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<McpAppToolCallResponses, McpAppToolCallErrors, ThrowOnError>({
+      url: "/mcp/app/tool-call",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Mcp extends HeyApiClient {
   /**
    * Get MCP status
@@ -3445,6 +3561,11 @@ export class Mcp extends HeyApiClient {
   private _auth?: Auth2
   get auth(): Auth2 {
     return (this._auth ??= new Auth2({ client: this.client }))
+  }
+
+  private _app?: App2
+  get app(): App2 {
+    return (this._app ??= new App2({ client: this.client }))
   }
 }
 

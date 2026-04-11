@@ -2011,6 +2011,18 @@ export type McpStatus =
   | McpStatusNeedsAuth
   | McpStatusNeedsClientRegistration
 
+export type McpAppToolEntry = {
+  resourceUri: string
+  visibility?: Array<"model" | "app">
+  maxHeight?: number
+  server: string
+}
+
+export type McpAppResource = {
+  html: string
+  server: string
+}
+
 export type Path = {
   home: string
   state: string
@@ -4768,6 +4780,94 @@ export type McpDisconnectResponses = {
 }
 
 export type McpDisconnectResponse = McpDisconnectResponses[keyof McpDisconnectResponses]
+
+export type McpAppListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/app"
+}
+
+export type McpAppListResponses = {
+  /**
+   * MCP App tools
+   */
+  200: {
+    [key: string]: McpAppToolEntry
+  }
+}
+
+export type McpAppListResponse = McpAppListResponses[keyof McpAppListResponses]
+
+export type McpAppResourceData = {
+  body?: never
+  path?: never
+  query: {
+    directory?: string
+    workspace?: string
+    uri: string
+    server: string
+    force?: boolean
+  }
+  url: "/mcp/app/resource"
+}
+
+export type McpAppResourceErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type McpAppResourceError = McpAppResourceErrors[keyof McpAppResourceErrors]
+
+export type McpAppResourceResponses = {
+  /**
+   * HTML bundle
+   */
+  200: McpAppResource
+}
+
+export type McpAppResourceResponse = McpAppResourceResponses[keyof McpAppResourceResponses]
+
+export type McpAppToolCallData = {
+  body?: {
+    server: string
+    name: string
+    arguments?: {
+      [key: string]: unknown
+    }
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/mcp/app/tool-call"
+}
+
+export type McpAppToolCallErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type McpAppToolCallError = McpAppToolCallErrors[keyof McpAppToolCallErrors]
+
+export type McpAppToolCallResponses = {
+  /**
+   * Tool call result
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type McpAppToolCallResponse = McpAppToolCallResponses[keyof McpAppToolCallResponses]
 
 export type TuiAppendPromptData = {
   body?: {
