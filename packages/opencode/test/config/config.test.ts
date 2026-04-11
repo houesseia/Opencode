@@ -861,6 +861,30 @@ test("updates config and writes to file", async () => {
   })
 })
 
+test("throws for invalid mode markdown", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await fs.mkdir(path.join(dir, ".opencode", "modes"), { recursive: true })
+      await Bun.write(
+        path.join(dir, ".opencode", "modes", "broken.md"),
+        `---
+description: Broken mode
+mode: broken
+---
+
+Invalid mode value`,
+      )
+    },
+  })
+
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await expect(Config.get()).rejects.toThrow()
+    },
+  })
+})
+
 test("gets config directories", async () => {
   await using tmp = await tmpdir()
   await Instance.provide({
