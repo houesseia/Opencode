@@ -7,6 +7,7 @@ import { Instance } from "../../src/project/instance"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID } from "../../src/session/schema"
 import { tmpdir } from "../fixture/fixture"
+import { SyncEvent } from "../../src/sync"
 
 const projectRoot = path.join(__dirname, "../..")
 Log.init({ print: false })
@@ -161,5 +162,21 @@ describe("Session", () => {
     })
 
     expect(missing).toBe(true)
+  })
+})
+
+describe("DuplicateIDError", () => {
+  test("projector throws on duplicate session ID", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        expect(() => {
+          SyncEvent.run(Session.Event.Created, { info: session as any })
+        }).toThrow()
+        await Session.remove(session.id)
+      },
+    })
   })
 })
