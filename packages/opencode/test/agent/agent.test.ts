@@ -715,3 +715,89 @@ test("defaultAgent throws when all primary agents are disabled", async () => {
     },
   })
 })
+
+test("agent with @small_model stores modelRef instead of model", async () => {
+  await using tmp = await tmpdir({
+    config: {
+      agent: {
+        compaction: {
+          model: "@small_model",
+        },
+      },
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const compaction = await Agent.get("compaction")
+      expect(compaction).toBeDefined()
+      expect(compaction?.model).toBeUndefined()
+      expect(compaction?.modelRef).toBe("@small_model")
+    },
+  })
+})
+
+test("agent with @model stores modelRef instead of model", async () => {
+  await using tmp = await tmpdir({
+    config: {
+      agent: {
+        title: {
+          model: "@model",
+        },
+      },
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const title = await Agent.get("title")
+      expect(title).toBeDefined()
+      expect(title?.model).toBeUndefined()
+      expect(title?.modelRef).toBe("@model")
+    },
+  })
+})
+
+test("agent with regular model still parses normally", async () => {
+  await using tmp = await tmpdir({
+    config: {
+      agent: {
+        compaction: {
+          model: "anthropic/claude-haiku-4-5",
+        },
+      },
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const compaction = await Agent.get("compaction")
+      expect(compaction).toBeDefined()
+      expect(compaction?.modelRef).toBeUndefined()
+      expect(String(compaction?.model?.providerID)).toBe("anthropic")
+      expect(String(compaction?.model?.modelID)).toBe("claude-haiku-4-5")
+    },
+  })
+})
+
+test("agent modelRef clears previous model when switching to ref", async () => {
+  // When config sets a ref, the parsed model should be cleared
+  await using tmp = await tmpdir({
+    config: {
+      agent: {
+        build: {
+          model: "@small_model",
+        },
+      },
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const build = await Agent.get("build")
+      expect(build).toBeDefined()
+      expect(build?.model).toBeUndefined()
+      expect(build?.modelRef).toBe("@small_model")
+    },
+  })
+})

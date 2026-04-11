@@ -915,6 +915,10 @@ export namespace Provider {
     ) => Effect.Effect<{ providerID: ProviderID; modelID: string } | undefined>
     readonly getSmallModel: (providerID: ProviderID) => Effect.Effect<Model | undefined>
     readonly defaultModel: () => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
+    readonly resolveRef: (
+      ref: string,
+      providerID: ProviderID,
+    ) => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
   }
 
   interface State {
@@ -1573,7 +1577,7 @@ export namespace Provider {
       const getSmallModel = Effect.fn("Provider.getSmallModel")(function* (providerID: ProviderID) {
         const cfg = yield* config.get()
 
-        if (cfg.small_model) {
+        if (cfg.small_model && !isModelRef(cfg.small_model)) {
           const parsed = parseModel(cfg.small_model)
           return yield* getModel(parsed.providerID, parsed.modelID)
         }
@@ -1628,7 +1632,7 @@ export namespace Provider {
 
       const defaultModel = Effect.fn("Provider.defaultModel")(function* () {
         const cfg = yield* config.get()
-        if (cfg.model) return parseModel(cfg.model)
+        if (cfg.model && !isModelRef(cfg.model)) return parseModel(cfg.model)
 
         const s = yield* InstanceState.get(state)
         const recent = yield* Effect.promise(() =>
@@ -1657,7 +1661,17 @@ export namespace Provider {
         }
       })
 
-      return Service.of({ list, getProvider, getModel, getLanguage, closest, getSmallModel, defaultModel })
+      const resolveRef = Effect.fn("Provider.resolveRef")(function* (ref: string, providerID: ProviderID) {
+        if (ref === "@small_model") {
+          const small = yield* getSmallModel(providerID)
+          if (small) return { providerID: small.providerID, modelID: small.id }
+          return yield* defaultModel()
+        }
+        if (ref === "@model") return yield* defaultModel()
+        return parseModel(ref)
+      })
+
+      return Service.of({ list, getProvider, getModel, getLanguage, closest, getSmallModel, defaultModel, resolveRef })
     }),
   )
 
@@ -1699,6 +1713,10 @@ export namespace Provider {
     return runPromise((svc) => svc.defaultModel())
   }
 
+  export async function resolveRef(ref: string, providerID: ProviderID) {
+    return runPromise((svc) => svc.resolveRef(ref, providerID))
+  }
+
   const priority = ["gpt-5", "claude-sonnet-4", "big-pickle", "gemini-3-pro"]
   export function sort<T extends { id: string }>(models: T[]) {
     return sortBy(
@@ -1707,6 +1725,13 @@ export namespace Provider {
       [(model) => (model.id.includes("latest") ? 0 : 1), "asc"],
       [(model) => model.id, "desc"],
     )
+  }
+
+  const MODEL_REFS = ["@small_model", "@model"] as const
+  export type ModelRef = (typeof MODEL_REFS)[number]
+
+  export function isModelRef(model: string): model is ModelRef {
+    return (MODEL_REFS as readonly string[]).includes(model)
   }
 
   export function parseModel(model: string) {

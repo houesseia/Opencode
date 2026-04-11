@@ -2560,3 +2560,117 @@ test("opencode loader keeps paid models when auth exists", async () => {
     }
   }
 })
+
+test("isModelRef identifies model references", () => {
+  expect(Provider.isModelRef("@small_model")).toBe(true)
+  expect(Provider.isModelRef("@model")).toBe(true)
+  expect(Provider.isModelRef("anthropic/claude-sonnet-4-5")).toBe(false)
+  expect(Provider.isModelRef("@unknown")).toBe(false)
+  expect(Provider.isModelRef("")).toBe(false)
+  expect(Provider.isModelRef("small_model")).toBe(false)
+})
+
+test("parseModel works normally for non-ref strings", () => {
+  const result = Provider.parseModel("anthropic/claude-sonnet-4-5")
+  expect(String(result.providerID)).toBe("anthropic")
+  expect(String(result.modelID)).toBe("claude-sonnet-4-5")
+})
+
+test("resolveRef with @small_model returns small model", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      const result = await Provider.resolveRef("@small_model", ProviderID.anthropic)
+      expect(result).toBeDefined()
+      expect(String(result.modelID)).toContain("haiku")
+    },
+  })
+})
+
+test("resolveRef with @model returns default model", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          model: "anthropic/claude-sonnet-4-20250514",
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      const result = await Provider.resolveRef("@model", ProviderID.anthropic)
+      expect(String(result.providerID)).toBe("anthropic")
+      expect(String(result.modelID)).toBe("claude-sonnet-4-20250514")
+    },
+  })
+})
+
+test("resolveRef with regular model string returns parsed model", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      const result = await Provider.resolveRef("anthropic/claude-sonnet-4-20250514", ProviderID.anthropic)
+      expect(String(result.providerID)).toBe("anthropic")
+      expect(String(result.modelID)).toBe("claude-sonnet-4-20250514")
+    },
+  })
+})
+
+test("getSmallModel skips @small_model in config small_model", async () => {
+  await using tmp = await tmpdir({
+    init: async (dir) => {
+      await Bun.write(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
+          small_model: "@small_model",
+        }),
+      )
+    },
+  })
+  await Instance.provide({
+    directory: tmp.path,
+    init: async () => {
+      Env.set("ANTHROPIC_API_KEY", "test-api-key")
+    },
+    fn: async () => {
+      // Should not infinite-loop; should fall through to auto-detection
+      const model = await Provider.getSmallModel(ProviderID.anthropic)
+      expect(model).toBeDefined()
+      expect(model?.id).toContain("haiku")
+    },
+  })
+})
