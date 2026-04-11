@@ -1267,6 +1267,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         yield* sessions.updateMessage(info)
         for (const part of parts) yield* sessions.updatePart(part)
 
+        if (info.role === "user") {
+          yield* sessions
+            .setModel({
+              sessionID: input.sessionID,
+              model: {
+                providerID: info.model.providerID,
+                modelID: info.model.modelID,
+              },
+              variant: info.model.variant,
+            })
+            .pipe(Effect.catch(() => Effect.void))
+        }
+
         return { info, parts }
       }, Effect.scoped)
 

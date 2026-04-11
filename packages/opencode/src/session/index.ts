@@ -24,8 +24,8 @@ import { Snapshot } from "@/snapshot"
 import { ProjectID } from "../project/schema"
 import { WorkspaceID } from "../control-plane/schema"
 import { SessionID, MessageID, PartID } from "./schema"
-
-import type { Provider } from "@/provider/provider"
+import { Provider } from "@/provider/provider"
+import { ModelID, ProviderID } from "@/provider/schema"
 import { Permission } from "@/permission"
 import { Global } from "@/global"
 import type { LanguageModelV2Usage } from "@ai-sdk/provider"
@@ -75,6 +75,8 @@ export namespace Session {
       share,
       revert,
       permission: row.permission ?? undefined,
+      model: row.model ?? undefined,
+      modelVariant: row.model_variant ?? undefined,
       time: {
         created: row.time_created,
         updated: row.time_updated,
@@ -101,6 +103,8 @@ export namespace Session {
       summary_diffs: info.summary?.diffs,
       revert: info.revert ?? null,
       permission: info.permission,
+      model: info.model ?? null,
+      model_variant: info.modelVariant ?? null,
       time_created: info.time.created,
       time_updated: info.time.updated,
       time_compacting: info.time.compacting,
@@ -156,6 +160,13 @@ export namespace Session {
           diff: z.string().optional(),
         })
         .optional(),
+      model: z
+        .object({
+          providerID: z.string(),
+          modelID: z.string(),
+        })
+        .optional(),
+      modelVariant: z.string().optional(),
     })
     .meta({
       ref: "Session",
@@ -357,6 +368,11 @@ export namespace Session {
       sessionID: SessionID,
       predicate: (msg: MessageV2.WithParts) => boolean,
     ) => Effect.Effect<Option.Option<MessageV2.WithParts>>
+    readonly setModel: (input: {
+      sessionID: SessionID
+      model: { providerID: ProviderID; modelID: ModelID }
+      variant?: string
+    }) => Effect.Effect<Info>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
@@ -379,6 +395,8 @@ export namespace Session {
         workspaceID?: WorkspaceID
         directory: string
         permission?: Permission.Ruleset
+        model?: { providerID: string; modelID: string }
+        modelVariant?: string
       }) {
         const ctx = yield* InstanceState.context
         const result: Info = {
@@ -391,6 +409,8 @@ export namespace Session {
           parentID: input.parentID,
           title: input.title ?? createDefaultTitle(!!input.parentID),
           permission: input.permission,
+          model: input.model,
+          modelVariant: input.modelVariant,
           time: {
             created: Date.now(),
             updated: Date.now(),
@@ -503,12 +523,17 @@ export namespace Session {
         workspaceID?: WorkspaceID
       }) {
         const directory = yield* InstanceState.directory
+        const parent = input?.parentID
+          ? yield* get(input.parentID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          : undefined
         return yield* createNext({
           parentID: input?.parentID,
           directory,
           title: input?.title,
           permission: input?.permission,
           workspaceID: input?.workspaceID,
+          model: parent?.model,
+          modelVariant: parent?.modelVariant,
         })
       })
 
@@ -520,6 +545,8 @@ export namespace Session {
           directory,
           workspaceID: original.workspaceID,
           title,
+          model: original.model,
+          modelVariant: original.modelVariant,
         })
         const msgs = yield* messages({ sessionID: input.sessionID })
         const idMap = new Map<string, MessageID>()
@@ -652,6 +679,37 @@ export namespace Session {
         return Option.none<MessageV2.WithParts>()
       })
 
+      const setModel = Effect.fn("Session.setModel")(function* (input: {
+        sessionID: SessionID
+        model: { providerID: ProviderID; modelID: ModelID }
+        variant?: string
+      }) {
+        const session = yield* get(input.sessionID)
+        if (
+          session.model?.providerID === input.model.providerID &&
+          session.model?.modelID === input.model.modelID &&
+          session.modelVariant === input.variant
+        ) {
+          return session
+        }
+        yield* Effect.promise(() =>
+          Provider.getModel(input.model.providerID, input.model.modelID).catch((err) => {
+            if (!(err instanceof Provider.ModelNotFoundError)) throw err
+            log.warn("setModel: model not found, proceeding anyway", {
+              sessionID: input.sessionID,
+              model: input.model,
+              suggestions: err.data.suggestions,
+            })
+          }),
+        )
+        yield* patch(input.sessionID, {
+          model: input.model,
+          modelVariant: input.variant ?? null,
+          time: { updated: Date.now() },
+        })
+        return yield* get(input.sessionID)
+      })
+
       return Service.of({
         create,
         fork,
@@ -674,6 +732,7 @@ export namespace Session {
         getPart,
         updatePartDelta,
         findMessage,
+        setModel,
       })
     }),
   )
@@ -699,6 +758,18 @@ export namespace Session {
   )
 
   export const get = fn(SessionID.zod, (id) => runPromise((svc) => svc.get(id)))
+
+  export const setModel = fn(
+    z.object({
+      sessionID: SessionID.zod,
+      model: z.object({
+        providerID: ProviderID.zod,
+        modelID: ModelID.zod,
+      }),
+      variant: z.string().optional(),
+    }),
+    (input) => runPromise((svc) => svc.setModel(input)),
+  )
 
   export const setTitle = fn(z.object({ sessionID: SessionID.zod, title: z.string() }), (input) =>
     runPromise((svc) => svc.setTitle(input)),
