@@ -143,6 +143,45 @@ describe("session messages endpoint", () => {
       }),
     )
   })
+
+  test("message count returns 0 for empty session", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withoutWatcher(() =>
+      Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const session = await Session.create({})
+          const app = Server.Default().app
+
+          const res = await app.request(`/session/${session.id}/message/count`)
+          expect(res.status).toBe(200)
+          expect(await res.json()).toEqual({ count: 0 })
+
+          await Session.remove(session.id)
+        },
+      }),
+    )
+  })
+
+  test("message count increments after writes", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withoutWatcher(() =>
+      Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const session = await Session.create({})
+          await fill(session.id, 2)
+          const app = Server.Default().app
+
+          const res = await app.request(`/session/${session.id}/message/count`)
+          expect(res.status).toBe(200)
+          expect(await res.json()).toEqual({ count: 2 })
+
+          await Session.remove(session.id)
+        },
+      }),
+    )
+  })
 })
 
 describe("session.prompt_async error handling", () => {
