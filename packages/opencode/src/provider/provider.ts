@@ -275,10 +275,11 @@ export namespace Provider {
         const providerConfig = (yield* dep.config()).provider?.["amazon-bedrock"]
         const auth = yield* dep.auth("amazon-bedrock")
 
-        // Region precedence: 1) config file, 2) env var, 3) default
+        // Region precedence: 1) config file, 2) auth.json aws creds, 3) env var, 4) default
         const configRegion = providerConfig?.options?.region
+        const authRegion = auth?.type === "aws" ? auth.region : undefined
         const envRegion = Env.get("AWS_REGION")
-        const defaultRegion = configRegion ?? envRegion ?? "us-east-1"
+        const defaultRegion = configRegion ?? authRegion ?? envRegion ?? "us-east-1"
 
         // Profile: config file takes precedence over env var
         const configProfile = providerConfig?.options?.profile
@@ -1286,7 +1287,7 @@ export namespace Provider {
             const pluginAuth = yield* auth.get(providerID).pipe(Effect.orDie)
 
             provider.models = yield* Effect.promise(async () => {
-              const next = await models(provider, { auth: pluginAuth })
+              const next = await models(provider, { auth: pluginAuth as any })
               return Object.fromEntries(
                 Object.entries(next).map(([id, model]) => [
                   id,
