@@ -19,7 +19,10 @@ import {
   type ResumeSessionRequest,
   type ResumeSessionResponse,
   type Role,
+  type SessionConfigOption,
   type SessionInfo,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
   type SetSessionModelRequest,
   type SessionConfigOption,
   type SetSessionConfigOptionRequest,
@@ -36,7 +39,7 @@ import { pathToFileURL } from "url"
 import { Filesystem } from "../util/filesystem"
 import { Hash } from "../util/hash"
 import { ACPSessionManager } from "./session"
-import type { ACPConfig } from "./types"
+import type { ACPConfig, ACPSessionState } from "./types"
 import { Provider } from "../provider/provider"
 import { ModelID, ProviderID } from "../provider/schema"
 import { Agent as AgentModule } from "../agent/agent"
@@ -49,8 +52,29 @@ import { LoadAPIKeyError } from "ai"
 import type { AssistantMessage, Event, OpencodeClient, SessionMessageResponse, ToolPart } from "@opencode-ai/sdk/v2"
 import { applyPatch } from "diff"
 
-type ModeOption = { id: string; name: string; description?: string }
+type ModeOption = {
+  id: string
+  name: string
+  description?: string
+  model?: { providerID: ProviderID; modelID: ModelID }
+  variant?: string
+}
 type ModelOption = { modelId: string; name: string }
+type ProviderOption = {
+  id: string
+  name: string
+  models: Record<string, { id: string; name: string; variants?: Record<string, unknown> }>
+}
+type ResolvedState = {
+  currentModeId?: string
+  availableModes: ModeOption[]
+  model: { providerID: ProviderID; modelID: ModelID }
+  variant?: string
+  availableVariants: string[]
+  availableModels: ModelOption[]
+  legacyModels: ModelOption[]
+  configOptions: SessionConfigOption[]
+}
 
 const DEFAULT_VARIANT_VALUE = "default"
 
@@ -588,10 +612,7 @@ export namespace ACP {
     async newSession(params: NewSessionRequest) {
       const directory = params.cwd
       try {
-        const model = await defaultModel(this.config, directory)
-
-        // Store ACP session state
-        const state = await this.sessionManager.create(params.cwd, params.mcpServers, model)
+        const state = await this.sessionManager.create(params.cwd, params.mcpServers)
         const sessionId = state.id
 
         log.info("creating_session", { sessionId, mcpServers: params.mcpServers.length })
@@ -625,18 +646,9 @@ export namespace ACP {
       const sessionId = params.sessionId
 
       try {
-        const model = await defaultModel(this.config, directory)
-
-        // Store ACP session state
-        await this.sessionManager.load(sessionId, params.cwd, params.mcpServers, model)
+        await this.sessionManager.load(sessionId, params.cwd, params.mcpServers)
 
         log.info("load_session", { sessionId, mcpServers: params.mcpServers.length })
-
-        const result = await this.loadSessionMode({
-          cwd: directory,
-          mcpServers: params.mcpServers,
-          sessionId,
-        })
 
         // Replay session history
         const messages = await this.sdk.session
@@ -655,13 +667,9 @@ export namespace ACP {
 
         const lastUser = messages?.findLast((m) => m.info.role === "user")?.info
         if (lastUser?.role === "user") {
-          result.models.currentModelId = `${lastUser.model.providerID}/${lastUser.model.modelID}`
-          this.sessionManager.setModel(sessionId, {
-            providerID: ProviderID.make(lastUser.model.providerID),
-            modelID: ModelID.make(lastUser.model.modelID),
-          })
-          if (result.modes?.availableModes.some((m) => m.id === lastUser.agent)) {
-            result.modes.currentModeId = lastUser.agent
+          this.restoreSessionState(sessionId, lastUser)
+          const modes = await this.loadAvailableModes(directory)
+          if (modes.some((mode) => mode.id === lastUser.agent)) {
             this.sessionManager.setMode(sessionId, lastUser.agent)
           }
           result.configOptions = buildConfigOptions({
@@ -670,6 +678,8 @@ export namespace ACP {
             modes: result.modes,
           })
         }
+
+        const result = await this.loadSessionMode({ cwd: directory, mcpServers: params.mcpServers, sessionId })
 
         for (const msg of messages ?? []) {
           log.debug("replay message", msg)
@@ -740,8 +750,6 @@ export namespace ACP {
       const mcpServers = params.mcpServers ?? []
 
       try {
-        const model = await defaultModel(this.config, directory)
-
         const forked = await this.sdk.session
           .fork(
             {
@@ -757,15 +765,9 @@ export namespace ACP {
         }
 
         const sessionId = forked.id
-        await this.sessionManager.load(sessionId, directory, mcpServers, model)
+        await this.sessionManager.load(sessionId, directory, mcpServers)
 
         log.info("fork_session", { sessionId, mcpServers: mcpServers.length })
-
-        const mode = await this.loadSessionMode({
-          cwd: directory,
-          mcpServers,
-          sessionId,
-        })
 
         const messages = await this.sdk.session
           .messages(
@@ -781,6 +783,21 @@ export namespace ACP {
             return undefined
           })
 
+        const lastUser = messages?.findLast((m) => m.info.role === "user")?.info
+        if (lastUser?.role === "user") {
+          this.restoreSessionState(sessionId, lastUser)
+          const modes = await this.loadAvailableModes(directory)
+          if (modes.some((mode) => mode.id === lastUser.agent)) {
+            this.sessionManager.setMode(sessionId, lastUser.agent)
+          }
+        }
+
+        const result = await this.loadSessionMode({
+          cwd: directory,
+          mcpServers,
+          sessionId,
+        })
+
         for (const msg of messages ?? []) {
           log.debug("replay message", msg)
           await this.processMessage(msg)
@@ -788,7 +805,7 @@ export namespace ACP {
 
         await sendUsageUpdate(this.connection, this.sdk, sessionId, directory)
 
-        return mode
+        return result
       } catch (e) {
         const error = MessageV2.fromError(e, {
           providerID: ProviderID.make(this.config.defaultModel?.providerID ?? "unknown"),
@@ -806,10 +823,32 @@ export namespace ACP {
       const mcpServers = params.mcpServers ?? []
 
       try {
-        const model = await defaultModel(this.config, directory)
-        await this.sessionManager.load(sessionId, directory, mcpServers, model)
+        await this.sessionManager.load(sessionId, directory, mcpServers)
 
         log.info("resume_session", { sessionId, mcpServers: mcpServers.length })
+
+        const messages = await this.sdk.session
+          .messages(
+            {
+              sessionID: sessionId,
+              directory,
+            },
+            { throwOnError: true },
+          )
+          .then((x) => x.data)
+          .catch((err) => {
+            log.error("unexpected error when fetching message", { error: err })
+            return undefined
+          })
+
+        const lastUser = messages?.findLast((m) => m.info.role === "user")?.info
+        if (lastUser?.role === "user") {
+          this.restoreSessionState(sessionId, lastUser)
+          const modes = await this.loadAvailableModes(directory)
+          if (modes.some((mode) => mode.id === lastUser.agent)) {
+            this.sessionManager.setMode(sessionId, lastUser.agent)
+          }
+        }
 
         const result = await this.loadSessionMode({
           cwd: directory,
@@ -1138,6 +1177,12 @@ export namespace ACP {
         })
     }
 
+    private async loadProviders(directory: string): Promise<ProviderOption[]> {
+      return this.sdk.config
+        .providers({ directory }, { throwOnError: true })
+        .then((x) => x.data!.providers as ProviderOption[])
+    }
+
     private async loadAvailableModes(directory: string): Promise<ModeOption[]> {
       const agents = await this.config.sdk.app
         .agents(
@@ -1154,47 +1199,139 @@ export namespace ACP {
           id: agent.name,
           name: agent.name,
           description: agent.description,
+          model: agent.model
+            ? {
+                providerID: ProviderID.make(agent.model.providerID),
+                modelID: ModelID.make(agent.model.modelID),
+              }
+            : undefined,
+          variant: agent.variant ?? undefined,
         }))
     }
 
     private async resolveModeState(
       directory: string,
       sessionId: string,
+      availableModes?: ModeOption[],
     ): Promise<{ availableModes: ModeOption[]; currentModeId?: string }> {
-      const availableModes = await this.loadAvailableModes(directory)
+      const modes = availableModes ?? (await this.loadAvailableModes(directory))
       const currentModeId =
         this.sessionManager.get(sessionId).modeId ||
         (await (async () => {
-          if (!availableModes.length) return undefined
-          const defaultAgentName = await AgentModule.defaultAgent()
-          const resolvedModeId =
-            availableModes.find((mode) => mode.name === defaultAgentName)?.id ?? availableModes[0].id
-          this.sessionManager.setMode(sessionId, resolvedModeId)
-          return resolvedModeId
+          if (!modes.length) return undefined
+          const name = await AgentModule.defaultAgent()
+          const currentModeId = modes.find((mode) => mode.name === name)?.id ?? modes[0].id
+          this.sessionManager.setMode(sessionId, currentModeId)
+          return currentModeId
         })())
 
-      return { availableModes, currentModeId }
+      return { availableModes: modes, currentModeId }
+    }
+
+    private async resolveSessionState(
+      directory: string,
+      sessionId: string,
+      providers?: ProviderOption[],
+    ): Promise<ResolvedState> {
+      const entries = sortProvidersByName(providers ?? (await this.loadProviders(directory)))
+      const modeState = await this.resolveModeState(directory, sessionId)
+      const currentMode = modeState.currentModeId
+        ? modeState.availableModes.find((mode) => mode.id === modeState.currentModeId)
+        : undefined
+      const session = this.sessionManager.get(sessionId)
+      const model =
+        session.modelSource && session.model
+          ? session.model
+          : (currentMode?.model ?? (await defaultModel(this.config, directory)))
+      const availableVariants = modelVariantsFromProviders(entries, model)
+
+      if (session.variantSource && session.variant && !availableVariants.includes(session.variant)) {
+        this.sessionManager.setVariant(sessionId, undefined)
+      }
+
+      const state = this.sessionManager.get(sessionId)
+      const variant =
+        state.variantSource !== undefined
+          ? state.variant
+          : currentMode?.model &&
+              currentMode.variant &&
+              sameModel(currentMode.model, model) &&
+              availableVariants.includes(currentMode.variant)
+            ? currentMode.variant
+            : undefined
+
+      const availableModels = buildAvailableModels(entries)
+      const legacyModels = buildAvailableModels(entries, { includeVariants: true })
+
+      return {
+        currentModeId: modeState.currentModeId,
+        availableModes: modeState.availableModes,
+        model,
+        variant,
+        availableVariants,
+        availableModels,
+        legacyModels,
+        configOptions: buildSessionConfigOptions({
+          currentModeId: modeState.currentModeId,
+          availableModes: modeState.availableModes,
+          model,
+          availableModels,
+          variant,
+          availableVariants,
+        }),
+      }
+    }
+
+    private async sendConfigUpdate(sessionId: string, configOptions: SessionConfigOption[]) {
+      await this.connection
+        .sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions,
+          },
+        })
+        .catch((error) => {
+          log.error("failed to send config option update", { error, sessionId })
+        })
+    }
+
+    private async sendModeUpdate(sessionId: string, currentModeId: string) {
+      await this.connection
+        .sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate: "current_mode_update",
+            currentModeId,
+          },
+        })
+        .catch((error) => {
+          log.error("failed to send mode update", { error, sessionId })
+        })
+    }
+
+    private restoreSessionState(sessionId: string, info?: SessionMessageResponse["info"]) {
+      if (info?.role !== "user") return
+      this.sessionManager.setModel(
+        sessionId,
+        {
+          providerID: ProviderID.make(info.model.providerID),
+          modelID: ModelID.make(info.model.modelID),
+        },
+        "restored",
+      )
+      this.sessionManager.setVariant(sessionId, info.variant, "restored")
     }
 
     private async loadSessionMode(params: LoadSessionRequest) {
       const directory = params.cwd
-      const model = await defaultModel(this.config, directory)
       const sessionId = params.sessionId
-
-      const providers = await this.sdk.config.providers({ directory }).then((x) => x.data!.providers)
-      const entries = sortProvidersByName(providers)
-      const availableVariants = modelVariantsFromProviders(entries, model)
-      const currentVariant = this.sessionManager.getVariant(sessionId)
-      if (currentVariant && !availableVariants.includes(currentVariant)) {
-        this.sessionManager.setVariant(sessionId, undefined)
-      }
-      const availableModels = buildAvailableModels(entries, { includeVariants: true })
-      const modeState = await this.resolveModeState(directory, sessionId)
-      const currentModeId = modeState.currentModeId
-      const modes = currentModeId
+      const providers = await this.loadProviders(directory)
+      const state = await this.resolveSessionState(directory, sessionId, providers)
+      const modes = state.currentModeId
         ? {
-            availableModes: modeState.availableModes,
-            currentModeId,
+            availableModes: state.availableModes,
+            currentModeId: state.currentModeId,
           }
         : undefined
 
@@ -1270,9 +1407,10 @@ export namespace ACP {
 
       return {
         sessionId,
+        configOptions: state.configOptions,
         models: {
-          currentModelId: formatModelIdWithVariant(model, currentVariant, availableVariants, true),
-          availableModels,
+          currentModelId: formatModelIdWithVariant(state.model, state.variant, state.availableVariants, true),
+          availableModels: state.legacyModels,
         },
         modes,
         configOptions: buildConfigOptions({
@@ -1281,42 +1419,99 @@ export namespace ACP {
           modes,
         }),
         _meta: buildVariantMeta({
-          model,
-          variant: this.sessionManager.getVariant(sessionId),
-          availableVariants,
+          model: state.model,
+          variant: state.variant,
+          availableVariants: state.availableVariants,
         }),
       }
     }
 
     async unstable_setSessionModel(params: SetSessionModelRequest) {
       const session = this.sessionManager.get(params.sessionId)
-      const providers = await this.sdk.config
-        .providers({ directory: session.cwd }, { throwOnError: true })
-        .then((x) => x.data!.providers)
+      const providers = await this.loadProviders(session.cwd)
 
       const selection = parseModelSelection(params.modelId, providers)
-      this.sessionManager.setModel(session.id, selection.model)
-      this.sessionManager.setVariant(session.id, selection.variant)
+      this.sessionManager.setModel(session.id, selection.model, "user")
+      this.sessionManager.setVariant(session.id, selection.variant, "user")
+      const state = await this.resolveSessionState(session.cwd, session.id, providers)
 
-      const entries = sortProvidersByName(providers)
-      const availableVariants = modelVariantsFromProviders(entries, selection.model)
+      await this.sendConfigUpdate(session.id, state.configOptions)
 
       return {
         _meta: buildVariantMeta({
-          model: selection.model,
-          variant: selection.variant,
-          availableVariants,
+          model: state.model,
+          variant: state.variant,
+          availableVariants: state.availableVariants,
         }),
       }
     }
 
-    async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse | void> {
+    async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
       const session = this.sessionManager.get(params.sessionId)
       const availableModes = await this.loadAvailableModes(session.cwd)
       if (!availableModes.some((mode) => mode.id === params.modeId)) {
         throw new Error(`Agent not found: ${params.modeId}`)
       }
       this.sessionManager.setMode(params.sessionId, params.modeId)
+
+      const state = await this.resolveSessionState(session.cwd, session.id)
+      await this.sendModeUpdate(session.id, params.modeId)
+      await this.sendConfigUpdate(session.id, state.configOptions)
+      return {}
+    }
+
+    async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
+      const session = this.sessionManager.get(params.sessionId)
+      const providers = await this.loadProviders(session.cwd)
+      const state = await this.resolveSessionState(session.cwd, session.id, providers)
+
+      if (params.configId === "mode") {
+        if (typeof params.value !== "string") {
+          throw RequestError.invalidParams("mode option requires a string value")
+        }
+        if (!state.availableModes.some((mode) => mode.id === params.value)) {
+          throw RequestError.invalidParams(`Unknown mode: ${params.value}`)
+        }
+        this.sessionManager.setMode(session.id, params.value)
+        const next = await this.resolveSessionState(session.cwd, session.id, providers)
+        await this.sendModeUpdate(session.id, params.value)
+        return { configOptions: next.configOptions }
+      }
+
+      if (params.configId === "model") {
+        if (typeof params.value !== "string") {
+          throw RequestError.invalidParams("model option requires a string value")
+        }
+        if (!state.availableModels.some((model) => model.modelId === params.value)) {
+          throw RequestError.invalidParams(`Unknown model: ${params.value}`)
+        }
+        const selection = parseModelSelection(params.value, providers)
+        this.sessionManager.setModel(session.id, selection.model, "user")
+        if (selection.variant !== undefined) {
+          this.sessionManager.setVariant(session.id, selection.variant, "user")
+        }
+        const next = await this.resolveSessionState(session.cwd, session.id, providers)
+        return { configOptions: next.configOptions }
+      }
+
+      if (params.configId === "variant") {
+        if (typeof params.value !== "string") {
+          throw RequestError.invalidParams("variant option requires a string value")
+        }
+        if (params.value === DEFAULT_VARIANT_VALUE) {
+          this.sessionManager.setVariant(session.id, undefined, "user")
+          const next = await this.resolveSessionState(session.cwd, session.id, providers)
+          return { configOptions: next.configOptions }
+        }
+        if (!state.availableVariants.includes(params.value)) {
+          throw RequestError.invalidParams(`Unknown variant: ${params.value}`)
+        }
+        this.sessionManager.setVariant(session.id, params.value, "user")
+        const next = await this.resolveSessionState(session.cwd, session.id, providers)
+        return { configOptions: next.configOptions }
+      }
+
+      throw RequestError.invalidParams(`Unknown config option: ${params.configId}`)
     }
 
     async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
@@ -1361,13 +1556,9 @@ export namespace ACP {
       const sessionID = params.sessionId
       const session = this.sessionManager.get(sessionID)
       const directory = session.cwd
-
-      const current = session.model
-      const model = current ?? (await defaultModel(this.config, directory))
-      if (!current) {
-        this.sessionManager.setModel(session.id, model)
-      }
-      const agent = session.modeId ?? (await AgentModule.defaultAgent())
+      const state = await this.resolveSessionState(directory, sessionID)
+      const model = state.model
+      const agent = state.currentModeId ?? (await AgentModule.defaultAgent())
 
       const parts: Array<
         | { type: "text"; text: string; synthetic?: boolean; ignored?: boolean }
@@ -1479,7 +1670,7 @@ export namespace ACP {
             providerID: model.providerID,
             modelID: model.modelID,
           },
-          variant: this.sessionManager.getVariant(sessionID),
+          variant: state.variant,
           parts,
           agent,
           directory,
@@ -1719,8 +1910,12 @@ export namespace ACP {
     })
   }
 
+  function sameModel(a: { providerID: ProviderID; modelID: ModelID }, b: { providerID: ProviderID; modelID: ModelID }) {
+    return a.providerID === b.providerID && a.modelID === b.modelID
+  }
+
   function modelVariantsFromProviders(
-    providers: Array<{ id: string; models: Record<string, { variants?: Record<string, any> }> }>,
+    providers: ProviderOption[],
     model: { providerID: ProviderID; modelID: ModelID },
   ): string[] {
     const provider = providers.find((entry) => entry.id === model.providerID)
@@ -1731,14 +1926,12 @@ export namespace ACP {
   }
 
   function buildAvailableModels(
-    providers: Array<{ id: string; name: string; models: Record<string, any> }>,
+    providers: ProviderOption[],
     options: { includeVariants?: boolean } = {},
   ): ModelOption[] {
     const includeVariants = options.includeVariants ?? false
     return providers.flatMap((provider) => {
-      const unsorted: Array<{ id: string; name: string; variants?: Record<string, any> }> = Object.values(
-        provider.models,
-      )
+      const unsorted = Object.values(provider.models)
       const models = Provider.sort(unsorted)
       return models.flatMap((model) => {
         const base: ModelOption = {
@@ -1754,6 +1947,67 @@ export namespace ACP {
         return [base, ...variantOptions]
       })
     })
+  }
+
+  function buildSessionConfigOptions(input: {
+    currentModeId?: string
+    availableModes: ModeOption[]
+    model: { providerID: ProviderID; modelID: ModelID }
+    availableModels: ModelOption[]
+    variant?: string
+    availableVariants: string[]
+  }): SessionConfigOption[] {
+    const options: SessionConfigOption[] = []
+
+    if (input.currentModeId) {
+      options.push({
+        id: "mode",
+        name: "Session Mode",
+        category: "mode",
+        type: "select",
+        currentValue: input.currentModeId,
+        options: input.availableModes.map((mode) => ({
+          value: mode.id,
+          name: mode.name,
+          description: mode.description,
+        })),
+      })
+    }
+
+    options.push({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: `${input.model.providerID}/${input.model.modelID}`,
+      options: input.availableModels.map((model) => ({
+        value: model.modelId,
+        name: model.name,
+      })),
+    })
+
+    if (!input.availableVariants.length) return options
+
+    options.push({
+      id: "variant",
+      name: "Thought Level",
+      category: "thought_level",
+      type: "select",
+      currentValue: input.variant ?? DEFAULT_VARIANT_VALUE,
+      options: [
+        {
+          value: DEFAULT_VARIANT_VALUE,
+          name: DEFAULT_VARIANT_VALUE,
+          description: "Use the model default.",
+        },
+        ...input.availableVariants.map((variant) => ({
+          value: variant,
+          name: variant,
+        })),
+      ],
+    })
+
+    return options
   }
 
   function formatModelIdWithVariant(
@@ -1783,7 +2037,7 @@ export namespace ACP {
 
   function parseModelSelection(
     modelId: string,
-    providers: Array<{ id: string; models: Record<string, { variants?: Record<string, any> }> }>,
+    providers: ProviderOption[],
   ): { model: { providerID: ProviderID; modelID: ModelID }; variant?: string } {
     const parsed = Provider.parseModel(modelId)
     const provider = providers.find((p) => p.id === parsed.providerID)
