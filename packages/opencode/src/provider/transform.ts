@@ -190,9 +190,50 @@ export namespace ProviderTransform {
   }
 
   function applyCaching(msgs: ModelMessage[], model: Provider.Model): ModelMessage[] {
-    const system = msgs.filter((msg) => msg.role === "system").slice(0, 2)
-    const final = msgs.filter((msg) => msg.role !== "system").slice(-2)
+    // Determine cache format from model.caching config or infer from provider
+    const npm = model.api.npm
+    const providerID = model.providerID
 
+    // Get format from explicit config or infer from provider
+    let format: "anthropic" | "openrouter" | "bedrock" | "openaiCompatible" | undefined
+    if (model.caching && typeof model.caching === "object" && model.caching.format) {
+      format = model.caching.format
+    } else if (npm === "@ai-sdk/amazon-bedrock" || providerID.includes("bedrock")) {
+      format = "bedrock"
+    } else if (npm === "@ai-sdk/anthropic" || providerID === "anthropic") {
+      format = "anthropic"
+    } else if (npm === "@openrouter/ai-sdk-provider" || providerID === "openrouter") {
+      format = "openrouter"
+    } else {
+      // Default to openaiCompatible for other providers (kiro-gateway, etc.)
+      format = "openaiCompatible"
+    }
+
+    // Determine positions to cache
+    let positions: ("system" | "first" | "last")[] = ["system", "last"]
+    if (model.caching && typeof model.caching === "object" && model.caching.positions) {
+      positions = model.caching.positions
+    }
+
+    // Select messages to cache based on positions
+    const messagesToCache: ModelMessage[] = []
+    const systemMsgs = msgs.filter((msg) => msg.role === "system")
+    const nonSystemMsgs = msgs.filter((msg) => msg.role !== "system")
+
+    if (positions.includes("system")) {
+      messagesToCache.push(...systemMsgs.slice(0, 2))
+    }
+    if (positions.includes("first") && nonSystemMsgs.length > 0) {
+      messagesToCache.push(nonSystemMsgs[0])
+    }
+    if (positions.includes("last") && nonSystemMsgs.length > 0) {
+      const lastMsg = nonSystemMsgs[nonSystemMsgs.length - 1]
+      if (!messagesToCache.includes(lastMsg)) {
+        messagesToCache.push(lastMsg)
+      }
+    }
+
+    // Build provider options for all formats (SDK will pick the right one)
     const providerOptions = {
       anthropic: {
         cacheControl: { type: "ephemeral" },
@@ -211,11 +252,11 @@ export namespace ProviderTransform {
       },
     }
 
-    for (const msg of unique([...system, ...final])) {
-      const useMessageLevelOptions =
-        model.providerID === "anthropic" ||
-        model.providerID.includes("bedrock") ||
-        model.api.npm === "@ai-sdk/amazon-bedrock"
+    // Determine if we should use message-level or content-level options
+    // Anthropic and Bedrock use message-level, others use content-level
+    const useMessageLevelOptions = format === "anthropic" || format === "bedrock"
+
+    for (const msg of unique(messagesToCache)) {
       const shouldUseContentOptions = !useMessageLevelOptions && Array.isArray(msg.content) && msg.content.length > 0
 
       if (shouldUseContentOptions) {
@@ -278,15 +319,36 @@ export namespace ProviderTransform {
   export function message(msgs: ModelMessage[], model: Provider.Model, options: Record<string, unknown>) {
     msgs = unsupportedParts(msgs, model)
     msgs = normalizeMessages(msgs, model, options)
-    if (
-      (model.providerID === "anthropic" ||
-        model.providerID === "google-vertex-anthropic" ||
-        model.api.id.includes("anthropic") ||
+
+    // Apply caching when:
+    // 1. Explicitly enabled via model.caching (true or object)
+    // 2. Auto-detected: Anthropic models (not gateway)
+    // 3. Auto-detected: Amazon Bedrock models that support caching (Claude, Nova)
+    const isAnthropic = model.providerID === "anthropic" ||
+      model.providerID === "google-vertex-anthropic" ||
+      model.api.id.includes("anthropic") ||
+      model.api.id.includes("claude") ||
+      model.id.includes("anthropic") ||
+      model.id.includes("claude") ||
+      model.api.npm === "@ai-sdk/anthropic"
+    const isBedrock = model.api.npm === "@ai-sdk/amazon-bedrock" || model.providerID.includes("bedrock")
+    const isBedrockCacheEligible = isBedrock && (
+      // Explicit caching option (true or false via model.options.caching)
+      (model.options?.caching === true) ||
+      // Explicit caching option via model.caching
+      (model.caching === true) ||
+      // Auto-detect Claude/Nova models (unless caching is explicitly disabled)
+      (model.options?.caching !== false && (
         model.api.id.includes("claude") ||
-        model.id.includes("anthropic") ||
+        model.api.id.includes("nova") ||
         model.id.includes("claude") ||
-        model.api.npm === "@ai-sdk/anthropic") &&
-      model.api.npm !== "@ai-sdk/gateway"
+        model.id.includes("nova")
+      ))
+    )
+
+    if (model.caching 
+      || (isAnthropic && model.api.npm !== "@ai-sdk/gateway" && model.options?.caching !== false)
+      || isBedrockCacheEligible
     ) {
       msgs = applyCaching(msgs, model)
     }
