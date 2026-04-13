@@ -368,7 +368,17 @@ export namespace LLM {
         ...headers,
       },
       maxRetries: input.retries ?? 0,
-      messages,
+      messages: [
+        ...(input.model.api.npm === "@ai-sdk/anthropic"
+          ? system.map(
+              (x): ModelMessage => ({
+                role: "system",
+                content: x,
+              }),
+            )
+          : ([{ role: "system", content: system.join("\n") }] as ModelMessage[])),
+        ...input.messages,
+      ],
       model: wrapLanguageModel({
         model: language,
         middleware: [
