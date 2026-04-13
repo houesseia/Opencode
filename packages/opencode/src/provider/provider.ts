@@ -824,6 +824,7 @@ export namespace Provider {
     .object({
       id: ModelID.zod,
       providerID: ProviderID.zod,
+      authProfile: z.string().optional(),
       api: z.object({
         id: z.string(),
         url: z.string(),
@@ -1056,8 +1057,30 @@ export namespace Provider {
           const discoveryLoaders: {
             [providerID: string]: CustomDiscoverModels
           } = {}
+          // resolveProfile returns the auth profile for a provider with precedence:
+          // 1. Embedded profile from model string (e.g., "provider:profile/model") - highest priority
+          // 2. opencode.json → provider[providerID].options.authProfile
+          // 3. {PROVIDER_ID_UPPERCASE}_AUTH_PROFILE env var (dots replaced by underscores)
+          // 4. "default"
+          function resolveProfile(providerID: string, profileOverride?: string): string {
+            if (profileOverride) return profileOverride
+            const cfg = providers[providerID as ProviderID]
+            if (cfg?.options?.authProfile) return cfg.options.authProfile
+            const envKey = `${providerID.toUpperCase().replace(/\./g, "_")}_AUTH_PROFILE`
+            const envProfile = Env.get(envKey)
+            if (envProfile) return envProfile
+            return "default"
+          }
+
           const dep = {
-            auth: (id: string) => auth.get(id).pipe(Effect.orDie),
+            auth: (id: string, profileOverride?: string) => {
+              const profile = resolveProfile(id, profileOverride)
+              const key = profile !== "default" ? `${id.replace(/\/+$/, "")}:${profile}` : id
+              if (profile !== "default") {
+                log.info(`Using auth profile: ${profile}`)
+              }
+              return auth.get(key).pipe(Effect.orDie)
+            },
             config: () => config.get(),
           }
 
@@ -1196,7 +1219,10 @@ export namespace Provider {
           // load apikeys
           const auths = yield* auth.all().pipe(Effect.orDie)
           for (const [id, provider] of Object.entries(auths)) {
-            const providerID = ProviderID.make(id)
+            // Extract base provider from composite keys (e.g., "minimax-coding-plan:personal" → "minimax-coding-plan")
+            const lastColon = id.lastIndexOf(":")
+            const baseProvider = lastColon === -1 ? id : id.slice(0, lastColon)
+            const providerID = ProviderID.make(baseProvider)
             if (disabled.has(providerID)) continue
             if (provider.type === "api") {
               mergeProvider(providerID, {
@@ -1364,7 +1390,7 @@ export namespace Provider {
             providerID: model.providerID,
           })
           const provider = s.providers[model.providerID]
-          const options = { ...provider.options }
+          const options = mergeDeep(provider.options, model.options)
 
           if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
             delete options.fetch
@@ -1519,7 +1545,7 @@ export namespace Provider {
 
       const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
         const s = yield* InstanceState.get(state)
-        const key = `${model.providerID}/${model.id}`
+        const key = `${model.providerID}/${model.id}/${model.authProfile ?? "default"}/${typeof model.options?.apiKey === "string" ? Hash.fast(model.options.apiKey) : ""}`
         if (s.models.has(key)) return s.models.get(key)!
 
         return yield* Effect.promise(async () => {
@@ -1711,10 +1737,19 @@ export namespace Provider {
     )
   }
 
-  export function parseModel(model: string) {
-    const [providerID, ...rest] = model.split("/")
+  export function parseModel(model: string): { providerID: ProviderID; modelID: ModelID; authProfile?: string } {
+    const [first, ...rest] = model.split("/")
+    // Check if providerID contains a profile (e.g., "provider:profile")
+    if (first.includes(":")) {
+      const [providerID, authProfile] = first.split(":")
+      return {
+        providerID: ProviderID.make(providerID),
+        modelID: ModelID.make(rest.join("/")),
+        authProfile,
+      }
+    }
     return {
-      providerID: ProviderID.make(providerID),
+      providerID: ProviderID.make(first),
       modelID: ModelID.make(rest.join("/")),
     }
   }

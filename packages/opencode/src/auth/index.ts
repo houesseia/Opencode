@@ -11,6 +11,13 @@ const file = path.join(Global.Path.data, "auth.json")
 
 const fail = (message: string) => (cause: unknown) => new Auth.AuthError({ message, cause })
 
+const normalizeKey = (providerID: string, profile?: string): string => {
+  const base = providerID.replace(/\/+$/, "")
+  // If key already contains a profile separator, treat as already normalized
+  if (!profile && base.includes(":")) return base
+  return profile ? `${base}:${profile}` : base
+}
+
 export namespace Auth {
   export class Oauth extends Schema.Class<Oauth>("OAuth")({
     type: Schema.Literal("oauth"),
@@ -63,24 +70,33 @@ export namespace Auth {
       })
 
       const get = Effect.fn("Auth.get")(function* (providerID: string) {
-        return (yield* all())[providerID]
+        const allData = yield* all()
+        const bare = providerID.replace(/\/+$/, "")
+        // Direct lookup (original behavior for backward compat with bare keys)
+        if (bare in allData) return allData[bare]
+        const withSlash = bare.endsWith("/") ? bare.slice(0, -1) : bare + "/"
+        if (withSlash in allData) return allData[withSlash]
+        // Multi-profile support: if key has embedded profile (provider:profile), try direct
+        if (providerID.includes(":")) {
+          if (providerID in allData) return allData[providerID]
+          // Profile specified but not found - try base provider without profile
+          if (bare in allData) return allData[bare]
+        }
+        return undefined
       })
 
       const set = Effect.fn("Auth.set")(function* (key: string, info: Info) {
-        const norm = key.replace(/\/+$/, "")
+        const norm = normalizeKey(key)
         const data = yield* all()
-        if (norm !== key) delete data[key]
-        delete data[norm + "/"]
+        delete data[key]
         yield* fsys
           .writeJson(file, { ...data, [norm]: info }, 0o600)
           .pipe(Effect.mapError(fail("Failed to write auth data")))
       })
 
       const remove = Effect.fn("Auth.remove")(function* (key: string) {
-        const norm = key.replace(/\/+$/, "")
         const data = yield* all()
         delete data[key]
-        delete data[norm]
         yield* fsys.writeJson(file, data, 0o600).pipe(Effect.mapError(fail("Failed to write auth data")))
       })
 
