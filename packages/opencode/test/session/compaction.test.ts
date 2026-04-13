@@ -1228,3 +1228,115 @@ describe("session.getUsage", () => {
     expect(result.tokens.cache.write).toBe(300)
   })
 })
+
+describe("session.compaction with modelRef", () => {
+  test("compaction agent with @small_model resolves to small model", async () => {
+    const small = ProviderTest.model({
+      id: ModelID.make("small-model"),
+      providerID: ProviderID.make("test"),
+    })
+    const main = ProviderTest.model({
+      id: ModelID.make("main-model"),
+      providerID: ProviderID.make("test"),
+    })
+    const row = ProviderTest.info({ models: { [main.id]: main, [small.id]: small } }, main)
+    const provider = ProviderTest.fake({
+      model: main,
+      info: row,
+      getModel: Effect.fn("TestProvider.getModel")((_providerID, modelID) => {
+        if (modelID === small.id) return Effect.succeed(small)
+        if (modelID === main.id) return Effect.succeed(main)
+        return Effect.die(new Error(`Unknown model: ${modelID}`))
+      }),
+      getSmallModel: Effect.fn("TestProvider.getSmallModel")(() => Effect.succeed(small)),
+      resolveRef: Effect.fn("TestProvider.resolveRef")((r, _providerID) => {
+        if (r === "@small_model") return Effect.succeed({ providerID: small.providerID, modelID: small.id })
+        if (r === "@model") return Effect.succeed({ providerID: main.providerID, modelID: main.id })
+        const [pid, ...rest] = r.split("/")
+        return Effect.succeed({ providerID: ProviderID.make(pid), modelID: ModelID.make(rest.join("/")) })
+      }),
+    })
+
+    await using tmp = await tmpdir({
+      config: {
+        agent: {
+          compaction: {
+            model: "@small_model",
+          },
+        },
+      },
+    })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const msg = await user(session.id, "hello world, please help me with a task")
+
+        const rt = runtime("continue", Plugin.defaultLayer, provider)
+        try {
+          const msgs = await Session.messages({ sessionID: session.id })
+          const result = await rt.runPromise(
+            SessionCompaction.Service.use((svc) =>
+              svc.process({
+                parentID: msg.id,
+                messages: msgs,
+                sessionID: session.id,
+                auto: false,
+              }),
+            ),
+          )
+          expect(result).toBe("continue")
+
+          // Verify the compaction summary message was created with the small model
+          const allMsgs = await Session.messages({ sessionID: session.id })
+          const summary = allMsgs.find((m) => m.info.role === "assistant" && m.info.summary === true)
+          expect(summary).toBeDefined()
+          if (summary && summary.info.role === "assistant") {
+            expect(String(summary.info.modelID)).toBe("small-model")
+            expect(String(summary.info.providerID)).toBe("test")
+          }
+        } finally {
+          await rt.dispose()
+        }
+      },
+    })
+  })
+
+  test("compaction agent without modelRef uses user model", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const session = await Session.create({})
+        const msg = await user(session.id, "hello world, please help me with a task")
+        const provider = wide()
+
+        const rt = runtime("continue", Plugin.defaultLayer, provider)
+        try {
+          const msgs = await Session.messages({ sessionID: session.id })
+          const result = await rt.runPromise(
+            SessionCompaction.Service.use((svc) =>
+              svc.process({
+                parentID: msg.id,
+                messages: msgs,
+                sessionID: session.id,
+                auto: false,
+              }),
+            ),
+          )
+          expect(result).toBe("continue")
+
+          // Verify the compaction summary message uses the user's model (test-model)
+          const allMsgs = await Session.messages({ sessionID: session.id })
+          const summary = allMsgs.find((m) => m.info.role === "assistant" && m.info.summary === true)
+          expect(summary).toBeDefined()
+          if (summary && summary.info.role === "assistant") {
+            expect(String(summary.info.modelID)).toBe("test-model")
+          }
+        } finally {
+          await rt.dispose()
+        }
+      },
+    })
+  })
+})

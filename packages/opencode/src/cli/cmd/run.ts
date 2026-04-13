@@ -654,7 +654,11 @@ export const RunCommand = cmd({
           variant: args.variant,
         })
       } else {
-        const model = args.model ? Provider.parseModel(args.model) : undefined
+        const model = args.model
+          ? Provider.isModelRef(args.model)
+            ? await Provider.resolveRef(args.model, (await Provider.defaultModel()).providerID)
+            : Provider.parseModel(args.model)
+          : undefined
         await sdk.session.prompt({
           sessionID,
           agent,

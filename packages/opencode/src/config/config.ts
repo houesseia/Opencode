@@ -508,7 +508,9 @@ export namespace Config {
     template: z.string(),
     description: z.string().optional(),
     agent: z.string().optional(),
-    model: ModelId.optional(),
+    model: ModelId.describe(
+      "Model for this command in provider/model format, or a reference like @small_model or @model.",
+    ).optional(),
     subtask: z.boolean().optional(),
   })
   export type Command = z.infer<typeof Command>
@@ -524,7 +526,9 @@ export namespace Config {
 
   export const Agent = z
     .object({
-      model: ModelId.optional(),
+      model: ModelId.describe(
+        "Model for this agent in provider/model format, or a reference like @small_model or @model.",
+      ).optional(),
       variant: z
         .string()
         .optional()
@@ -950,9 +954,11 @@ export namespace Config {
         .array(z.string())
         .optional()
         .describe("When set, ONLY these providers will be enabled. All other providers will be ignored"),
-      model: ModelId.describe("Model to use in the format of provider/model, eg anthropic/claude-2").optional(),
+      model: ModelId.describe(
+        "Model to use in the format of provider/model, eg anthropic/claude-sonnet-4-5. Also accepts @small_model or @model references.",
+      ).optional(),
       small_model: ModelId.describe(
-        "Small model to use for tasks like title generation in the format of provider/model",
+        "Small model to use for tasks like title generation in the format of provider/model. Also accepts @model reference.",
       ).optional(),
       default_agent: z
         .string()

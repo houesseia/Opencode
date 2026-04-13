@@ -109,7 +109,11 @@ const AgentCreateCommand = cmd({
         // Generate agent
         const spinner = prompts.spinner()
         spinner.start("Generating agent configuration...")
-        const model = args.model ? Provider.parseModel(args.model) : undefined
+        const model = args.model
+          ? Provider.isModelRef(args.model)
+            ? await Provider.resolveRef(args.model, (await Provider.defaultModel()).providerID)
+            : Provider.parseModel(args.model)
+          : undefined
         const generated = await Agent.generate({ description, model }).catch((error) => {
           spinner.stop(`LLM failed to generate agent: ${error.message}`, 1)
           if (isFullyNonInteractive) process.exit(1)

@@ -177,9 +177,10 @@ export namespace SessionCompaction {
         }
 
         const agent = yield* agents.get("compaction")
-        const model = agent.model
-          ? yield* provider.getModel(agent.model.providerID, agent.model.modelID)
-          : yield* provider.getModel(userMessage.model.providerID, userMessage.model.modelID)
+        const resolved = agent.modelRef
+          ? yield* provider.resolveRef(agent.modelRef, userMessage.model.providerID)
+          : (agent.model ?? userMessage.model)
+        const model = yield* provider.getModel(resolved.providerID, resolved.modelID)
         // Allow plugins to inject context or replace compaction prompt.
         const compacting = yield* plugin.trigger(
           "experimental.session.compacting",

@@ -379,14 +379,22 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
       if (args.model) {
-        const { providerID, modelID } = Provider.parseModel(args.model)
-        if (!providerID || !modelID)
-          return toast.show({
-            variant: "warning",
-            message: `Invalid model format: ${args.model}`,
-            duration: 3000,
-          })
-        local.model.set({ providerID, modelID }, { recent: true })
+        if (Provider.isModelRef(args.model)) {
+          Provider.defaultModel().then((base) =>
+            Provider.resolveRef(args.model!, base.providerID).then(({ providerID, modelID }) => {
+              local.model.set({ providerID, modelID }, { recent: true })
+            }),
+          )
+        } else {
+          const { providerID, modelID } = Provider.parseModel(args.model)
+          if (!providerID || !modelID)
+            return toast.show({
+              variant: "warning",
+              message: `Invalid model format: ${args.model}`,
+              duration: 3000,
+            })
+          local.model.set({ providerID, modelID }, { recent: true })
+        }
       }
       // Handle --session without --fork immediately (fork is handled in createEffect below)
       if (args.sessionID && !args.fork) {
