@@ -74,6 +74,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         [key: string]: McpResource
       }
       formatter: FormatterStatus[]
+      provider_quota: { currentUsage: number; usageLimit: number; subscriptionTitle: string } | undefined
       vcs: VcsInfo | undefined
     }>({
       provider_next: {
@@ -101,6 +102,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       mcp: {},
       mcp_resource: {},
       formatter: [],
+      provider_quota: undefined,
       vcs: undefined,
     })
 
@@ -225,6 +227,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
 
         case "session.status": {
           setStore("session_status", event.properties.sessionID, event.properties.status)
+          if (event.properties.status.type === "idle")
+            sdk.client.global.provider
+              .quota()
+              .then((x) => x.data && setStore("provider_quota", x.data))
+              .catch(() => {})
           break
         }
 
@@ -431,6 +438,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             sdk.client.provider.auth({ workspace }).then((x) => setStore("provider_auth", reconcile(x.data ?? {}))),
             sdk.client.vcs.get({ workspace }).then((x) => setStore("vcs", reconcile(x.data))),
             project.workspace.sync(),
+            sdk.client.global.provider
+              .quota()
+              .then((x) => x.data && setStore("provider_quota", x.data))
+              .catch(() => {}),
           ]).then(() => {
             setStore("status", "complete")
           })

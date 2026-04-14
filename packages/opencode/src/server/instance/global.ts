@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono"
+import { Auth } from "@/auth"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
 import { Effect } from "effect"
@@ -281,6 +282,38 @@ export const GlobalRoutes = lazy(() =>
           },
         })
         return c.json({ success: true, version: target })
+      },
+    )
+    .get(
+      "/provider/quota",
+      describeRoute({
+        summary: "Get provider quota",
+        description: "Get current usage quota for subscription-based providers.",
+        operationId: "global.provider.quota",
+        responses: {
+          200: {
+            description: "Usage quota",
+            content: {
+              "application/json": {
+                schema: resolver(
+                  z
+                    .object({
+                      currentUsage: z.number(),
+                      usageLimit: z.number(),
+                      subscriptionTitle: z.string(),
+                    })
+                    .nullable(),
+                ),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => {
+        const { getQuota } = await import("kiro-ai-provider")
+        const info = await AppRuntime.runPromise(Auth.Service.use((svc) => svc.get("kiro")))
+        const token = info?.type === "oauth" ? (info as any).access : undefined
+        return c.json((await getQuota(token)) ?? null)
       },
     ),
 )
