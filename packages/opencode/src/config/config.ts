@@ -38,6 +38,7 @@ import { Flock } from "@/util/flock"
 import { isPathPluginSpec, parsePluginSpecifier, resolvePathPluginTarget } from "@/plugin/shared"
 import { Npm } from "@/npm"
 import { InstanceRef } from "@/effect/instance-ref"
+import { normalizeLocale } from "@/i18n"
 
 export namespace Config {
   const ModelId = z.string().meta({ $ref: "https://models.dev/model-schema.json#/$defs/Model" })
@@ -906,6 +907,15 @@ export namespace Config {
         .optional()
         .describe("When set, ONLY these providers will be enabled. All other providers will be ignored"),
       model: ModelId.describe("Model to use in the format of provider/model, eg anthropic/claude-2").optional(),
+      locale: z
+        .preprocess(
+          (value) => {
+            if (value === undefined) return undefined
+            return normalizeLocale(value) === "en" && value !== "en" ? undefined : normalizeLocale(value)
+          },
+          z.enum(["en", "zh"]).optional(),
+        )
+        .describe("Locale for localized CLI and TUI messages. Defaults to environment locale, then English."),
       small_model: ModelId.describe(
         "Small model to use for tasks like title generation in the format of provider/model",
       ).optional(),
