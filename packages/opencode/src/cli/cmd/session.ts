@@ -5,6 +5,7 @@ import { SessionID } from "../../session/schema"
 import { bootstrap } from "../bootstrap"
 import { UI } from "../ui"
 import { Config } from "../../config/config"
+import { AppRuntime } from "../../effect/app-runtime"
 import { resolveLocale, t, type Locale as Lang } from "../../i18n"
 import { Locale } from "../../util/locale"
 import { Flag } from "../../flag/flag"
@@ -60,7 +61,8 @@ export const SessionDeleteCommand = cmd({
   },
   handler: async (args) => {
     await bootstrap(process.cwd(), async () => {
-      const locale = resolveLocale((await Config.get()).locale)
+      const config = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.get()))
+      const locale = resolveLocale(config.locale)
       const sessionID = SessionID.make(args.sessionID)
       try {
         await Session.get(sessionID)
@@ -97,7 +99,8 @@ export const SessionListCommand = cmd({
   },
   handler: async (args) => {
     await bootstrap(process.cwd(), async () => {
-      const locale = resolveLocale((await Config.get()).locale)
+      const config = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.get()))
+      const locale = resolveLocale(config.locale)
       const sessions = [...Session.list({ roots: true, limit: args.maxCount })]
 
       if (sessions.length === 0) {
