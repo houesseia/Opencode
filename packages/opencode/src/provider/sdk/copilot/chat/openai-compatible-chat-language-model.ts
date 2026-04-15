@@ -760,7 +760,7 @@ const OpenAICompatibleChatResponseSchema = z.object({
         tool_calls: z
           .array(
             z.object({
-              id: z.string().nullish(),
+              id: z.preprocess((val) => (val == null ? val : String(val)), z.string().nullish()),
               function: z.object({
                 name: z.string(),
                 arguments: z.string(),
@@ -796,7 +796,7 @@ const createOpenAICompatibleChatChunkSchema = <ERROR_SCHEMA extends z.core.$ZodT
                 .array(
                   z.object({
                     index: z.number(),
-                    id: z.string().nullish(),
+                    id: z.preprocess((val) => (val == null ? val : String(val)), z.string().nullish()),
                     function: z.object({
                       name: z.string().nullish(),
                       arguments: z.string().nullish(),
