@@ -10,7 +10,9 @@
     "opencode": "./bin/opencode"
   },
   "exports": {
-    "./*": "./src/*.ts"
+    ".": "./src/filesystem.ts",
+    "./filesystem": "./src/filesystem.ts",
+    "./util/*": "./src/util/*.ts"
   },
   "imports": {},
   "devDependencies": {
