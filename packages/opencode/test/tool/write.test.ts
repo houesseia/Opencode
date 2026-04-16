@@ -14,6 +14,7 @@ import { Tool } from "../../src/tool"
 import { Agent } from "../../src/agent/agent"
 import { SessionID, MessageID } from "../../src/session/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import type { Permission } from "../../src/permission"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
@@ -63,6 +64,20 @@ const markRead = Effect.fn("WriteToolTest.markRead")(function* (sessionID: strin
   yield* ft.read(sessionID as any, filepath)
 })
 
+const asks = () => {
+  const items: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+  return {
+    items,
+    next: {
+      ...ctx,
+      ask: (req: Omit<Permission.Request, "id" | "sessionID" | "tool">) =>
+        Effect.sync(() => {
+          items.push(req)
+        }),
+    },
+  }
+}
+
 describe("tool.write", () => {
   describe("new file creation", () => {
     it.live("writes content to new file", () =>
@@ -102,6 +117,27 @@ describe("tool.write", () => {
         }),
       ),
     )
+
+    if (process.platform === "win32") {
+      it.live("writes a drive-less rooted Windows path inside the project", () =>
+        provideTmpdirInstance((dir) =>
+          Effect.gen(function* () {
+            const filepath = path.join(dir, "nested", "variant.txt")
+            const alt = filepath
+              .replace(/^[A-Za-z]:/, "")
+              .replaceAll("\\", "/")
+              .toLowerCase()
+            const { items, next } = asks()
+
+            yield* run({ filePath: alt, content: "variant content" }, next)
+
+            expect(items.find((item) => item.permission === "external_directory")).toBeUndefined()
+            const content = yield* Effect.promise(() => fs.readFile(filepath, "utf-8"))
+            expect(content).toBe("variant content")
+          }),
+        ),
+      )
+    }
   })
 
   describe("existing file overwrite", () => {
