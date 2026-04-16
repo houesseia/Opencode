@@ -26,6 +26,7 @@ export namespace PluginMeta {
     requested?: string
     version?: string
     modified?: number
+    size?: number
     first_time: number
     last_time: number
     time_changed: number
@@ -60,11 +61,14 @@ export namespace PluginMeta {
     return
   }
 
-  async function modifiedAt(file: string) {
+  async function fileState(file: string) {
     const stat = await Filesystem.statAsync(file)
     if (!stat) return
     const mtime = stat.mtimeMs
-    return Math.floor(typeof mtime === "bigint" ? Number(mtime) : mtime)
+    return {
+      modified: Math.floor(typeof mtime === "bigint" ? Number(mtime) : mtime),
+      size: typeof stat.size === "bigint" ? Number(stat.size) : stat.size,
+    }
   }
 
   function resolvedTarget(target: string) {
@@ -87,12 +91,14 @@ export namespace PluginMeta {
     const source = pluginSource(spec)
     if (source === "file") {
       const file = fileTarget(spec, target)
+      const state = file ? await fileState(file) : undefined
       return {
         id: item.id,
         source,
         spec,
         target,
-        modified: file ? await modifiedAt(file) : undefined,
+        modified: state?.modified,
+        size: state?.size,
       }
     }
 
@@ -107,7 +113,7 @@ export namespace PluginMeta {
   }
 
   function fingerprint(value: Core) {
-    if (value.source === "file") return [value.target, value.modified ?? ""].join("|")
+    if (value.source === "file") return [value.target, value.modified ?? "", value.size ?? ""].join("|")
     return [value.target, value.requested ?? "", value.version ?? ""].join("|")
   }
 
