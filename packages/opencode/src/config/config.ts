@@ -35,10 +35,12 @@ import { AppFileSystem } from "@opencode-ai/shared/filesystem"
 import { InstanceState } from "@/effect"
 import { Context, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { EffectFlock } from "@opencode-ai/shared/util/effect-flock"
+import { SandboxPreset } from "@/sandbox/preset"
 
 import { isPathPluginSpec, parsePluginSpecifier, resolvePathPluginTarget } from "@/plugin/shared"
 import { InstanceRef } from "@/effect/instance-ref"
 import { Npm } from "@opencode-ai/shared/npm"
+import { makeRuntime } from "@/effect/run-service"
 
 const ModelId = z.string().meta({ $ref: "https://models.dev/model-schema.json#/$defs/Model" })
 const PluginOptions = z.record(z.string(), z.unknown())
@@ -461,6 +463,65 @@ export const Command = z.object({
   subtask: z.boolean().optional(),
 })
 export type Command = z.infer<typeof Command>
+
+const SandboxPresetConfig = z.object({
+  mode: z.enum(["workspace-write", "read-only"]).optional(),
+  network: z.boolean().optional(),
+  protected_roots: z.array(z.string()).optional(),
+  extra_read_roots: z.array(z.string()).optional(),
+  extra_write_roots: z.array(z.string()).optional(),
+  permission: Permission.optional(),
+})
+
+const SandboxConfig = z
+  .object({
+    enabled: z
+      .boolean()
+      .optional()
+      .describe("Enable macOS sandboxing for bash, session shell commands, and PTY initial spawns"),
+    preset: z.string().optional().describe("Named sandbox preset (default, strict, network, or a custom preset)"),
+    mode: z
+      .enum(["workspace-write", "read-only"])
+      .optional()
+      .describe("Sandbox mode for command execution (default: preset default, otherwise workspace-write)"),
+    network: z.boolean().optional().describe("Allow outbound network access inside the macOS sandbox"),
+    protected_roots: z
+      .array(z.string())
+      .optional()
+      .describe("Workspace-relative paths that remain write-protected inside writable roots"),
+    extra_read_roots: z.array(z.string()).optional().describe("Additional read-only roots for macOS sandboxing"),
+    extra_write_roots: z.array(z.string()).optional().describe("Additional writable roots for macOS sandboxing"),
+    extra_deny_paths: z.array(z.string()).optional().describe("Additional denied paths for macOS sandboxing"),
+    excluded_commands: z
+      .array(z.string())
+      .optional()
+      .describe("Command prefixes that must be blocked before execution"),
+    allow_unsandboxed_retry: z
+      .boolean()
+      .optional()
+      .describe("Allow an explicit unsandboxed retry after a sandbox denial"),
+    fail_if_unavailable: z.boolean().optional().describe("Hard-fail when sandboxing is enabled but cannot activate"),
+    presets: z.record(z.string(), SandboxPresetConfig).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const builtins = new Set(SandboxPreset.names())
+    for (const key of Object.keys(value.presets ?? {})) {
+      if (!builtins.has(key)) continue
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["presets", key],
+        message: `Custom sandbox preset "${key}" cannot shadow built-in preset "${key}"`,
+      })
+    }
+    if (!value.preset) return
+    if (builtins.has(value.preset)) return
+    if (Object.hasOwn(value.presets ?? {}, value.preset)) return
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["preset"],
+      message: `Unknown sandbox preset "${value.preset}"`,
+    })
+  })
 
 export const Skills = z.object({
   paths: z.array(z.string()).optional().describe("Additional paths to skill folders"),
@@ -1016,6 +1077,7 @@ export const Info = z
       .object({
         disable_paste_summary: z.boolean().optional(),
         batch_tool: z.boolean().optional().describe("Enable the batch tool"),
+        sandbox: SandboxConfig.optional(),
         openTelemetry: z
           .boolean()
           .optional()
@@ -1583,3 +1645,37 @@ export const defaultLayer = layer.pipe(
   Layer.provide(Account.defaultLayer),
   Layer.provide(Npm.defaultLayer),
 )
+
+const { runPromise } = makeRuntime(Service, defaultLayer)
+
+export async function get() {
+  return runPromise((svc) => svc.get())
+}
+
+export async function getGlobal() {
+  return runPromise((svc) => svc.getGlobal())
+}
+
+export async function getConsoleState() {
+  return runPromise((svc) => svc.getConsoleState())
+}
+
+export async function update(config: Info) {
+  return runPromise((svc) => svc.update(config))
+}
+
+export async function updateGlobal(config: Info) {
+  return runPromise((svc) => svc.updateGlobal(config))
+}
+
+export async function invalidate(wait = false) {
+  return runPromise((svc) => svc.invalidate(wait))
+}
+
+export async function directories() {
+  return runPromise((svc) => svc.directories())
+}
+
+export async function waitForDependencies() {
+  return runPromise((svc) => svc.waitForDependencies())
+}
