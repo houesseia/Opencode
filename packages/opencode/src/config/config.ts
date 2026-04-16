@@ -190,7 +190,10 @@ export const Info = z
       ])
       .optional(),
     lsp: z
-
+      .union([
+        z.literal(false),
+        z.record(
+          z.string(),
           z.union([
             z.object({
               disabled: z.literal(true),
