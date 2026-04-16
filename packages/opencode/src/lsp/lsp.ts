@@ -189,7 +189,7 @@ export const layer = Layer.effect(
               root: existing?.root ?? (async () => Instance.directory),
               extensions: item.extensions ?? existing?.extensions ?? [],
               spawn: async (root) => ({
-                process: await lspspawn(item.command[0], item.command.slice(1), {
+                process: lspspawn(item.command[0], item.command.slice(1), {
                   cwd: root,
                   env: { ...process.env, ...item.env },
                 }),
