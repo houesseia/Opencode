@@ -72,6 +72,7 @@ afterEach(() => {
 
 describe("tool.bash sandbox", () => {
   test("allows in-project writes and skips zsh startup files in sandbox mode", async () => {
+    if (process.platform !== "darwin") return
     await using home = await tmpdir({
       init: async (dir) => {
         await Bun.write(path.join(dir, ".zshenv"), "export OPENCODE_ZSHENV_HIT=1\n")

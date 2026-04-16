@@ -1,4 +1,3 @@
-import path from "path"
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
 import { InstanceState } from "@/effect"
@@ -57,11 +56,10 @@ const pty = lazy(() => import("#pty"))
 
 function argv(command: string, args: string[], clean: boolean) {
   if (args.length > 0) return args
-  const name = (
-    process.platform === "win32" ? path.win32.basename(command, ".exe") : path.basename(command)
-  ).toLowerCase()
+  const name = Shell.name(command)
   if (name === "zsh") return clean ? ["-f"] : ["-l"]
   if (name === "bash") return clean ? ["--noprofile", "--norc"] : ["-l"]
+  if (name === "pwsh" || name === "powershell") return args
   if (name.endsWith("sh")) return clean ? [] : ["-l"]
   return args
 }
