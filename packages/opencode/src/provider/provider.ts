@@ -27,6 +27,7 @@ import { isRecord } from "@/util/record"
 
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
+import { LiteLLM } from "./litellm"
 
 const log = Log.create({ service: "provider" })
 
@@ -791,6 +792,79 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           },
         },
       }),
+    litellm: Effect.fnUntraced(function* (provider: Info) {
+      const cfg = yield* dep.config()
+      const providerConfig = cfg.provider?.["litellm"]
+
+      const litellmAuth = yield* dep.auth("litellm")
+
+      const [apiKeyEnv, hostEnv, baseUrlEnv, customHeadersEnv, timeoutEnv] = yield* Effect.all(
+        [
+          dep.get("LITELLM_API_KEY"),
+          dep.get("LITELLM_HOST"),
+          dep.get("LITELLM_BASE_URL"),
+          dep.get("LITELLM_CUSTOM_HEADERS"),
+          dep.get("LITELLM_TIMEOUT"),
+        ],
+        { concurrency: "unbounded" },
+      )
+
+      // Skip discovery when there is no configuration at all
+      if (!providerConfig && !apiKeyEnv && !hostEnv && !baseUrlEnv && litellmAuth?.type !== "api")
+        return { autoload: false }
+
+      const baseURL = providerConfig?.options?.baseURL ?? hostEnv ?? baseUrlEnv ?? "http://localhost:4000"
+
+      const apiKey = (() => {
+        if (providerConfig?.options?.apiKey) return providerConfig.options.apiKey
+        if (apiKeyEnv) return apiKeyEnv
+        if (litellmAuth?.type === "api") return litellmAuth.key
+        return undefined
+      })()
+
+      const customHeaders = (() => {
+        if (!customHeadersEnv) return {}
+        try {
+          return JSON.parse(customHeadersEnv) as Record<string, string>
+        } catch {
+          return {}
+        }
+      })()
+
+      const timeout = Number(timeoutEnv ?? "5000")
+
+      const discovered = yield* Effect.promise(() =>
+        LiteLLM.discover(baseURL, {
+          apiKey,
+          headers: customHeaders,
+          timeout,
+        }),
+      )
+
+      if (discovered) {
+        for (const [modelID, model] of Object.entries(discovered)) {
+          if (!provider.models[modelID]) {
+            provider.models[modelID] = model
+          }
+        }
+      }
+
+      const hasModels = Object.keys(provider.models).length > 0
+      if (!hasModels) return { autoload: false }
+
+      return {
+        autoload: true,
+        options: {
+          baseURL,
+          apiKey,
+          litellmProxy: true,
+          ...customHeaders,
+        },
+        async getModel(sdk: any, modelID: string) {
+          return sdk.languageModel(modelID)
+        },
+      }
+    }),
   }
 }
 
@@ -1071,6 +1145,32 @@ const layer: Layer.Layer<
           if (enabled && !enabled.has(providerID)) return false
           if (disabled.has(providerID)) return false
           return true
+        }
+
+        // Add GitHub Copilot Enterprise provider that inherits from GitHub Copilot
+        if (database["github-copilot"]) {
+          const githubCopilot = database["github-copilot"]
+          database["github-copilot-enterprise"] = {
+            ...githubCopilot,
+            id: ProviderID.githubCopilotEnterprise,
+            name: "GitHub Copilot Enterprise",
+            models: mapValues(githubCopilot.models, (model) => ({
+              ...model,
+              providerID: ProviderID.githubCopilotEnterprise,
+            })),
+          }
+        }
+
+        // Seed LiteLLM provider so it is always available for interactive configuration
+        if (!database["litellm"]) {
+          database["litellm"] = {
+            id: ProviderID.make("litellm"),
+            name: "LiteLLM",
+            env: ["LITELLM_API_KEY"],
+            options: {},
+            source: "custom",
+            models: {},
+          }
         }
 
         // extend database from config
