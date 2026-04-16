@@ -1,6 +1,6 @@
 import path from "path"
 import os from "os"
-import { Filesystem } from "@/util/filesystem"
+import { Filesystem } from "@/util"
 
 const home = os.homedir()
 
