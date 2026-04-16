@@ -1073,6 +1073,18 @@ export default function Page() {
     void loadVcs(mode)
   })
 
+  const DEFAULT_TITLE = "OpenCode"
+  const THINKING_TITLE = DEFAULT_TITLE + " 🔵"
+
+  createEffect(
+    on(
+      () => sync.data.session_status[params.id ?? ""]?.type,
+      (next) => {
+        document.title = next === "busy" ? THINKING_TITLE : DEFAULT_TITLE
+      },
+    ),
+  )
+
   createEffect(
     on(
       () => sync.data.session_status[params.id ?? ""]?.type,
