@@ -835,6 +835,10 @@ export const Provider = z
           .describe(
             "Timeout in milliseconds between streamed SSE chunks for this provider. If no chunk arrives within this window, the request is aborted.",
           ),
+        cache_point_ttl: z
+          .enum(["5m", "1h"])
+          .optional()
+          .describe("TTL for Bedrock cache points. Only applies to amazon-bedrock provider."),
       })
       .catchall(z.any())
       .optional(),
