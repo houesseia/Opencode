@@ -17,6 +17,7 @@ import { ProjectTable } from "../project/project.sql"
 import { Storage } from "@/storage"
 import { Log } from "../util"
 import { updateSchema } from "../util/update-schema"
+import { AppFileSystem } from "@opencode-ai/shared/filesystem"
 import { MessageV2 } from "./message-v2"
 import { Instance } from "../project/instance"
 import { InstanceState } from "@/effect"
@@ -711,7 +712,8 @@ export function* list(input?: {
     conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
   }
   if (input?.directory) {
-    conditions.push(eq(SessionTable.directory, input.directory))
+    const normalized = AppFileSystem.resolve(input.directory)
+    conditions.push(eq(SessionTable.directory, normalized))
   }
   if (input?.roots) {
     conditions.push(isNull(SessionTable.parent_id))
@@ -751,7 +753,8 @@ export function* listGlobal(input?: {
   const conditions: SQL[] = []
 
   if (input?.directory) {
-    conditions.push(eq(SessionTable.directory, input.directory))
+    const normalized = AppFileSystem.resolve(input.directory)
+    conditions.push(eq(SessionTable.directory, normalized))
   }
   if (input?.roots) {
     conditions.push(isNull(SessionTable.parent_id))
