@@ -105,6 +105,12 @@ export const Info = z
       .boolean()
       .optional()
       .describe("@deprecated Use 'share' field instead. Share newly created sessions automatically"),
+    autotitle: z
+      .enum(["branch", "llm"])
+      .optional()
+      .describe(
+        "Controls automatic session title generation. 'branch' uses the current git branch name, 'llm' generates a title from the first message (default behavior when omitted).",
+      ),
     autoupdate: z
       .union([z.boolean(), z.literal("notify")])
       .optional()
@@ -184,10 +190,7 @@ export const Info = z
       ])
       .optional(),
     lsp: z
-      .union([
-        z.literal(false),
-        z.record(
-          z.string(),
+
           z.union([
             z.object({
               disabled: z.literal(true),
