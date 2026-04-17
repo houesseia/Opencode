@@ -1468,17 +1468,37 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
             }
 
-            yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
-
+            // Build complete system prompt
             const [skills, env, instructions, modelMsgs] = yield* Effect.all([
               sys.skills(agent),
               Effect.sync(() => sys.environment(model)),
               instruction.system().pipe(Effect.orDie),
               MessageV2.toModelMessagesEffect(msgs, model),
             ])
-            const system = [...env, ...(skills ? [skills] : []), ...instructions]
+            const system = LLM.buildSystem({
+              agent,
+              model,
+              parts: [...env, ...(skills ? [skills] : []), ...instructions],
+              user: lastUser,
+            })
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+
+            // system.transform fires first so plugins can inspect final system state
+            const systemHeader = system[0]
+            yield* plugin.trigger(
+              "experimental.chat.system.transform",
+              { sessionID, model },
+              { system },
+            )
+            LLM.rejoinSystemForCaching(system, systemHeader)
+
+            // messages.transform fires after so plugins can react to system prompt state
+            yield* plugin.trigger(
+              "experimental.chat.messages.transform",
+              { sessionID, model: { providerID: model.providerID, modelID: model.id } },
+              { messages: msgs },
+            )
             const result = yield* handle.process({
               user: lastUser,
               agent,
