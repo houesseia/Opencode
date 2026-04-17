@@ -948,6 +948,9 @@ export type Session = {
   }
   title: string
   version: string
+  metadata: {
+    [key: string]: unknown
+  }
   time: {
     created: number
     updated: number
@@ -3267,6 +3270,9 @@ export type SessionCreateData = {
   body?: {
     parentID?: string
     title?: string
+    metadata?: {
+      [key: string]: unknown
+    }
     permission?: PermissionRuleset
     workspaceID?: string
   }
@@ -3397,6 +3403,9 @@ export type SessionGetResponse = SessionGetResponses[keyof SessionGetResponses]
 export type SessionUpdateData = {
   body?: {
     title?: string
+    metadata?: {
+      [key: string]: unknown
+    } | null
     permission?: PermissionRuleset
     time?: {
       archived?: number
@@ -3543,6 +3552,7 @@ export type SessionInitResponse = SessionInitResponses[keyof SessionInitResponse
 export type SessionForkData = {
   body?: {
     messageID?: string
+    copyMetadata?: boolean
   }
   path: {
     sessionID: string

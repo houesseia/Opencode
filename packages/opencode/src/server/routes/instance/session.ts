@@ -282,6 +282,7 @@ export const SessionRoutes = lazy(() =>
         "json",
         z.object({
           title: z.string().optional(),
+          metadata: Session.Info.shape.metadata.nullable().optional(),
           permission: Permission.Ruleset.zod.optional(),
           time: z
             .object({
@@ -300,6 +301,12 @@ export const SessionRoutes = lazy(() =>
 
             if (updates.title !== undefined) {
               yield* session.setTitle({ sessionID, title: updates.title })
+            }
+            if ("metadata" in updates) {
+              yield* session.setMetadata({
+                sessionID,
+                metadata: updates.metadata ?? {},
+              })
             }
             if (updates.permission !== undefined) {
               yield* session.setPermission({
