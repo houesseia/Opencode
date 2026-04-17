@@ -69,6 +69,7 @@ export function fromRow(row: SessionRow): Info {
     version: row.version,
     summary,
     share,
+    metadata: row.metadata ?? {},
     revert,
     permission: row.permission ?? undefined,
     time: {
@@ -95,6 +96,7 @@ export function toRow(info: Info) {
     summary_deletions: info.summary?.deletions,
     summary_files: info.summary?.files,
     summary_diffs: info.summary?.diffs,
+    metadata: info.metadata,
     revert: info.revert ?? null,
     permission: info.permission,
     time_created: info.time.created,
@@ -137,6 +139,7 @@ export const Info = z
       .optional(),
     title: z.string(),
     version: z.string(),
+    metadata: z.record(z.string(), z.any()),
     time: z.object({
       created: z.number(),
       updated: z.number(),
@@ -180,18 +183,27 @@ export const CreateInput = z
   .object({
     parentID: SessionID.zod.optional(),
     title: z.string().optional(),
+    metadata: Info.shape.metadata.optional(),
     permission: Info.shape.permission,
     workspaceID: WorkspaceID.zod.optional(),
   })
   .optional()
 export type CreateInput = z.output<typeof CreateInput>
 
-export const ForkInput = z.object({ sessionID: SessionID.zod, messageID: MessageID.zod.optional() })
+export const ForkInput = z.object({
+  sessionID: SessionID.zod,
+  messageID: MessageID.zod.optional(),
+  copyMetadata: z.boolean().default(true),
+})
 export const GetInput = SessionID.zod
 export const ChildrenInput = SessionID.zod
 export const RemoveInput = SessionID.zod
 export const SetTitleInput = z.object({ sessionID: SessionID.zod, title: z.string() })
 export const SetArchivedInput = z.object({ sessionID: SessionID.zod, time: z.number().optional() })
+export const SetMetadataInput = z.object({
+  sessionID: SessionID.zod,
+  metadata: Info.shape.metadata.nullable(),
+})
 export const SetPermissionInput = z.object({ sessionID: SessionID.zod, permission: Permission.Ruleset.zod })
 export const SetRevertInput = z.object({
   sessionID: SessionID.zod,
@@ -333,14 +345,16 @@ export interface Interface {
   readonly create: (input?: {
     parentID?: SessionID
     title?: string
+    metadata?: Record<string, any>
     permission?: Permission.Ruleset
     workspaceID?: WorkspaceID
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info>
+  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID; copyMetadata?: boolean }) => Effect.Effect<Info>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
+  readonly setMetadata: (input: z.output<typeof SetMetadataInput>) => Effect.Effect<void>
   readonly setPermission: (input: { sessionID: SessionID; permission: Permission.Ruleset }) => Effect.Effect<void>
   readonly setRevert: (input: {
     sessionID: SessionID
@@ -395,6 +409,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
       parentID?: SessionID
       workspaceID?: WorkspaceID
       directory: string
+      metadata?: Record<string, any>
       permission?: Permission.Ruleset
     }) {
       const ctx = yield* InstanceState.context
@@ -407,6 +422,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
         workspaceID: input.workspaceID,
         parentID: input.parentID,
         title: input.title ?? createDefaultTitle(!!input.parentID),
+        metadata: input.metadata ?? {},
         permission: input.permission,
         time: {
           created: Date.now(),
@@ -516,6 +532,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
     const create = Effect.fn("Session.create")(function* (input?: {
       parentID?: SessionID
       title?: string
+      metadata?: Record<string, any>
       permission?: Permission.Ruleset
       workspaceID?: WorkspaceID
     }) {
@@ -525,12 +542,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
         parentID: input?.parentID,
         directory,
         title: input?.title,
+        metadata: input?.metadata,
         permission: input?.permission,
         workspaceID: workspace,
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    const fork = Effect.fn("Session.fork")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      copyMetadata?: boolean
+    }) {
       const directory = yield* InstanceState.directory
       const original = yield* get(input.sessionID)
       const title = getForkedTitle(original.title)
@@ -538,6 +560,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
         directory,
         workspaceID: original.workspaceID,
         title,
+        metadata: input.copyMetadata === false ? {} : structuredClone(original.metadata),
       })
       const msgs = yield* messages({ sessionID: input.sessionID })
       const idMap = new Map<string, MessageID>()
@@ -580,6 +603,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
 
     const setArchived = Effect.fn("Session.setArchived")(function* (input: { sessionID: SessionID; time?: number }) {
       yield* patch(input.sessionID, { time: { archived: input.time } })
+    })
+
+    const setMetadata = Effect.fn("Session.setMetadata")(function* (input: z.output<typeof SetMetadataInput>) {
+      yield* patch(input.sessionID, { metadata: input.metadata ?? {}, time: { updated: Date.now() } })
     })
 
     const setPermission = Effect.fn("Session.setPermission")(function* (input: {
@@ -677,6 +704,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service> =
       get,
       setTitle,
       setArchived,
+      setMetadata,
       setPermission,
       setRevert,
       clearRevert,
