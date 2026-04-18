@@ -334,6 +334,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
         },
         variant: {
+          default() {
+            const a = agent.current()
+            if (a.variant) return a.variant
+            return undefined
+          },
           selected() {
             const m = currentModel()
             if (!m) return undefined
@@ -414,6 +419,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             duration: 3000,
           })
       }
+      if (value.variant) {
+        if (model.variant.list().includes(value.variant)) model.variant.set(value.variant)
+        else
+          toast.show({
+            variant: "warning",
+            message: `Agent ${value.name}'s configured variant ${value.variant} is not valid`,
+            duration: 3000,
+          })
+       }
     })
 
     const result = {
