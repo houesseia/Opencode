@@ -943,6 +943,19 @@ function cost(c: ModelsDev.Model["cost"]): Model["cost"] {
       read: c?.cache_read ?? 0,
       write: c?.cache_write ?? 0,
     },
+    "privatemode-ai": async () => {
+      const endpoint = Env.get("PRIVATEMODE_ENDPOINT") || "http://localhost:8080/v1"
+
+      return {
+        autoload: true,
+        options: {
+          baseURL: endpoint,
+        },
+        async getModel(sdk: any, modelID: string) {
+          return sdk(modelID)
+        },
+      }
+    },
   }
   if (c?.context_over_200k) {
     result.experimentalOver200K = {
