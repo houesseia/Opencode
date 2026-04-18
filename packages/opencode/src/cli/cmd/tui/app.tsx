@@ -694,6 +694,7 @@ function App(props: { onSnapshot?: () => Promise<string[]> }) {
       hidden: true,
       enabled: tuiConfig.keybinds?.terminal_suspend !== "none",
       onSelect: () => {
+        if (process.platform === "win32") return
         process.once("SIGCONT", () => {
           renderer.resume()
         })
