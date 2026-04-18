@@ -413,8 +413,13 @@ export function variants(model: Provider.Model): Record<string, Record<string, a
     id.includes("k2p5") ||
     id.includes("qwen") ||
     id.includes("big-pickle")
-  )
-    return {}
+  ) {
+    if (
+      model.api.npm !== "@ai-sdk/openai-compatible" ||
+      (!id.includes("deepseek") && !id.includes("minimax") && !id.includes("glm"))
+    )
+      return {}
+  }
 
   // see: https://docs.x.ai/docs/guides/reasoning#control-how-hard-the-model-thinks
   if (id.includes("grok") && id.includes("grok-3-mini")) {
