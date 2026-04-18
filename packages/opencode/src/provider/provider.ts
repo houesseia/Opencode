@@ -803,6 +803,71 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           },
         },
       }),
+    maple: Effect.fnUntraced(function* (input: Info) {
+      const cfg = yield* dep.config()
+      const env = yield* dep.env()
+      const baseURL = cfg.provider?.["maple"]?.options?.baseURL ?? "http://127.0.0.1:8080/v1"
+
+      const auth = yield* dep.auth("maple")
+      const apiKey = auth?.type === "api" ? auth.key : env["MAPLE_API_KEY"]
+
+      if (!apiKey) return { autoload: false }
+
+      try {
+        const response = yield* Effect.promise(() =>
+          fetch(`${baseURL}/models`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(5000),
+          }),
+        )
+        if (!response.ok) {
+          log.warn("Failed to fetch Maple models", { status: response.status })
+          return { autoload: false }
+        }
+        const data = yield* Effect.promise(() => response.json() as Promise<{ data?: Array<{ id: string }> }>)
+        const models = data.data ?? []
+
+        for (const model of models) {
+          input.models[model.id] = {
+            id: ModelID.make(model.id),
+            providerID: ProviderID.make("maple"),
+            name: model.id,
+            api: {
+              id: model.id,
+              url: baseURL,
+              npm: "@ai-sdk/openai-compatible",
+            },
+            status: "active",
+            headers: {},
+            options: {},
+            cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+            limit: { context: 128000, output: 8192 },
+            capabilities: {
+              temperature: true,
+              reasoning: false,
+              attachment: false,
+              toolcall: true,
+              input: { text: true, audio: false, image: false, video: false, pdf: false },
+              output: { text: true, audio: false, image: false, video: false, pdf: false },
+              interleaved: false,
+            },
+            release_date: "",
+            variants: {},
+          }
+        }
+      } catch (e) {
+        log.warn("Failed to connect to Maple proxy", { error: e })
+        return { autoload: false }
+      }
+
+      return {
+        autoload: Object.keys(input.models).length > 0,
+        options: {
+          baseURL,
+          apiKey,
+        },
+      }
+    }),
   }
 }
 
@@ -1080,6 +1145,16 @@ const layer: Layer.Layer<
           config: () => config.get(),
           env: () => env.all(),
           get: (key: string) => env.get(key),
+        }
+
+        // Add Maple AI provider (models are populated dynamically from the proxy)
+        database["maple"] = {
+          id: ProviderID.make("maple"),
+          name: "Maple AI",
+          source: "custom",
+          env: ["MAPLE_API_KEY"],
+          options: {},
+          models: {},
         }
 
         log.info("init")
