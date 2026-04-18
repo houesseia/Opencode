@@ -1111,7 +1111,10 @@ export function Session() {
                                         <Show when={file.additions > 0}>
                                           <span style={{ fg: theme.diffAdded }}> +{file.additions}</span>
                                         </Show>
-                                        <Show when={file.deletions > 0}>
+                                        <Show when={file.deleted}>
+                                          <span style={{ fg: theme.diffRemoved }}> deleted</span>
+                                        </Show>
+                                        <Show when={!file.deleted && file.deletions > 0}>
                                           <span style={{ fg: theme.diffRemoved }}> -{file.deletions}</span>
                                         </Show>
                                       </text>
