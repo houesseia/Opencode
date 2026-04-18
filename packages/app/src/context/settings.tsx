@@ -29,6 +29,7 @@ export interface Settings {
     showStatus: boolean
     showTerminal: boolean
     showReasoningSummaries: boolean
+    todoDock: boolean
     shellToolPartsExpanded: boolean
     editToolPartsExpanded: boolean
   }
@@ -100,6 +101,7 @@ const defaultSettings: Settings = {
     showStatus: false,
     showTerminal: false,
     showReasoningSummaries: false,
+    todoDock: true,
     shellToolPartsExpanded: false,
     editToolPartsExpanded: false,
   },
@@ -198,6 +200,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         ),
         setShowReasoningSummaries(value: boolean) {
           setStore("general", "showReasoningSummaries", value)
+        },
+        todoDock: withFallback(() => store.general?.todoDock, defaultSettings.general.todoDock),
+        setTodoDock(value: boolean) {
+          setStore("general", "todoDock", value)
         },
         shellToolPartsExpanded: withFallback(
           () => store.general?.shellToolPartsExpanded,
