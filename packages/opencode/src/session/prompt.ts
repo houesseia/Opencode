@@ -775,7 +775,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         state: {
           status: "running",
           time: { start: Date.now() },
-          input: { command: input.command },
+          input: { command: input.display ?? input.command },
         },
       }
       yield* sessions.updatePart(part)
@@ -1781,6 +1781,7 @@ export const ShellInput = z.object({
     })
     .optional(),
   command: z.string(),
+  display: z.string().optional(),
 })
 export type ShellInput = z.infer<typeof ShellInput>
 
