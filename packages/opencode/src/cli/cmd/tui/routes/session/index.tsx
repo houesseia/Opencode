@@ -161,6 +161,7 @@ export function Session() {
   const [showDetails, setShowDetails] = kv.signal("tool_details_visibility", true)
   const [showAssistantMetadata, _setShowAssistantMetadata] = kv.signal("assistant_metadata_visibility", true)
   const [showScrollbar, setShowScrollbar] = kv.signal("scrollbar_visible", false)
+  const [userScrolled, setUserScrolled] = createSignal(false)
   const [diffWrapMode] = kv.signal<"word" | "none">("diff_wrap_mode", "word")
   const [_animationsEnabled, _setAnimationsEnabled] = kv.signal("animations_enabled", true)
   const [showGenericToolOutput, setShowGenericToolOutput] = kv.signal("generic_tool_output_visibility", false)
@@ -238,6 +239,19 @@ export function Session() {
   const dialog = useDialog()
   const renderer = useRenderer()
 
+  const isAtBottom = () => {
+    if (!scroll || scroll.isDestroyed) return true
+    return scroll.scrollHeight - scroll.height - scroll.y < 5
+  }
+
+  createEffect(() => {
+    messages()
+    if (!scroll || scroll.isDestroyed) return
+    if (!isAtBottom()) {
+      setUserScrolled(true)
+    }
+  })
+       
   event.on("session.status", (evt) => {
     if (evt.properties.sessionID !== route.sessionID) return
     if (evt.properties.status.type !== "retry") return
@@ -1054,7 +1068,7 @@ export function Session() {
                   foregroundColor: theme.border,
                 },
               }}
-              stickyScroll={true}
+              stickyScroll={!userScrolled()}
               stickyStart="bottom"
               flexGrow={1}
               scrollAcceleration={scrollAcceleration()}
