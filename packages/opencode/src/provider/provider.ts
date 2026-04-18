@@ -943,6 +943,22 @@ function cost(c: ModelsDev.Model["cost"]): Model["cost"] {
       read: c?.cache_read ?? 0,
       write: c?.cache_write ?? 0,
     },
+    evroc: async (input) => {
+      const apiKey = await (async () => {
+        const env = Env.all()
+        if (env["EVROC_API_KEY"]) return env["EVROC_API_KEY"]
+        const auth = await Auth.get(input.id)
+        if (auth?.type === "api") return auth.key
+        return undefined
+      })()
+
+      return {
+        autoload: !!apiKey,
+        options: {
+          apiKey,
+        },
+      }
+    },
   }
   if (c?.context_over_200k) {
     result.experimentalOver200K = {
