@@ -11,12 +11,22 @@ import { Config } from "../../config"
 import { Global } from "../../global"
 import { Plugin } from "../../plugin"
 import { Instance } from "../../project/instance"
-import type { Hooks } from "@opencode-ai/plugin"
+import type { AuthOAuthFollowup, Hooks } from "@opencode-ai/plugin"
 import { Process } from "../../util"
 import { text } from "node:stream/consumers"
 import { Effect } from "effect"
 
 type PluginAuth = NonNullable<Hooks["auth"]>
+type AuthSuccessResult =
+  | ({ type: "success"; provider?: string } & {
+      refresh: string
+      access: string
+      expires: number
+      usage?: string
+      enterpriseUrl?: string
+      accountId?: string
+    })
+  | ({ type: "success"; provider?: string } & { key: string })
 
 const put = (key: string, info: Auth.Info) =>
   AppRuntime.runPromise(
@@ -25,6 +35,134 @@ const put = (key: string, info: Auth.Info) =>
       yield* auth.set(key, info)
     }),
   )
+
+const get = (key: string) =>
+  AppRuntime.runPromise(
+    Effect.gen(function* () {
+      const auth = yield* Auth.Service
+      return yield* auth.get(key)
+    }),
+  )
+
+async function saveAuthResult(provider: string, result: AuthSuccessResult) {
+  const saveProvider = result.provider ?? provider
+  if ("refresh" in result) {
+    const { type: _, provider: __, refresh, access, expires, ...extraFields } = result
+    await put(saveProvider, {
+      type: "oauth",
+      refresh,
+      access,
+      expires,
+      ...extraFields,
+    })
+  }
+  if ("key" in result) {
+    await put(saveProvider, {
+      type: "api",
+      key: result.key,
+    })
+  }
+  return saveProvider
+}
+
+async function saveAuthFollowup(
+  provider: string,
+  result: {
+    type: "success"
+    provider?: string
+    auth:
+      | {
+          type: "oauth"
+          refresh?: string
+          access?: string
+          expires?: number
+          usage?: string
+          enterpriseUrl?: string
+          accountId?: string
+        }
+      | { type: "api"; key: string }
+  },
+) {
+  const saveProvider = result.provider ?? provider
+  if (result.auth.type === "api") {
+    await put(saveProvider, {
+      type: "api",
+      key: result.auth.key,
+    })
+    return
+  }
+
+  const existing = await get(saveProvider)
+  const current = existing && existing.type === "oauth" ? existing : undefined
+  if (!current && (!result.auth.refresh || !result.auth.access || result.auth.expires === undefined)) {
+    throw new Error("Missing base OAuth auth for follow-up save")
+  }
+
+  await put(saveProvider, {
+    type: "oauth",
+    refresh: result.auth.refresh ?? current!.refresh,
+    access: result.auth.access ?? current!.access,
+    expires: result.auth.expires ?? current!.expires,
+    ...(current?.usage ? { usage: current.usage } : {}),
+    ...(current?.accountId ? { accountId: current.accountId } : {}),
+    ...(current?.enterpriseUrl ? { enterpriseUrl: current.enterpriseUrl } : {}),
+    ...(result.auth.usage ? { usage: result.auth.usage } : {}),
+    ...(result.auth.accountId ? { accountId: result.auth.accountId } : {}),
+    ...(result.auth.enterpriseUrl ? { enterpriseUrl: result.auth.enterpriseUrl } : {}),
+  })
+}
+
+async function runOAuthFollowup(
+  provider: string,
+  authorize: { followup?: { message: string; authorize(): Promise<AuthOAuthFollowup | null> } },
+) {
+  if (!authorize.followup) return
+
+  const enable = await prompts.confirm({
+    message: authorize.followup.message,
+    initialValue: false,
+  })
+  if (prompts.isCancel(enable) || !enable) return
+
+  const followup = await authorize.followup.authorize()
+  if (!followup) {
+    prompts.log.warn("Usage tracking authorization is unavailable right now")
+    return
+  }
+
+  if (followup.url) {
+    prompts.log.info("Go to: " + followup.url)
+  }
+  if (followup.instructions) {
+    prompts.log.info(followup.instructions)
+  }
+
+  if (followup.method === "auto") {
+    const spinner = prompts.spinner()
+    spinner.start("Waiting for usage tracking authorization...")
+    const result = await followup.callback()
+    if (result.type === "failed") {
+      spinner.stop("Usage tracking was not enabled", 1)
+      return
+    }
+    await saveAuthFollowup(provider, result)
+    spinner.stop("Usage tracking enabled")
+    return
+  }
+
+  const code = await prompts.text({
+    message: "Paste the authorization code here: ",
+    validate: (x) => (x && x.length > 0 ? undefined : "Required"),
+  })
+  if (prompts.isCancel(code)) return
+  const result = await followup.callback(code)
+  if (result.type === "failed") {
+    prompts.log.warn("Usage tracking was not enabled")
+    return
+  }
+  await saveAuthFollowup(provider, result)
+  prompts.log.success("Usage tracking enabled")
+}
 
 async function handlePluginAuth(plugin: { auth: PluginAuth }, provider: string, methodName?: string): Promise<boolean> {
   let index = 0
@@ -98,24 +236,9 @@ async function handlePluginAuth(plugin: { auth: PluginAuth }, provider: string, 
         spinner.stop("Failed to authorize", 1)
       }
       if (result.type === "success") {
-        const saveProvider = result.provider ?? provider
-        if ("refresh" in result) {
-          const { type: _, provider: __, refresh, access, expires, ...extraFields } = result
-          await put(saveProvider, {
-            type: "oauth",
-            refresh,
-            access,
-            expires,
-            ...extraFields,
-          })
-        }
-        if ("key" in result) {
-          await put(saveProvider, {
-            type: "api",
-            key: result.key,
-          })
-        }
+        const saveProvider = await saveAuthResult(provider, result)
         spinner.stop("Login successful")
+        await runOAuthFollowup(saveProvider, authorize)
       }
     }
 
@@ -130,24 +253,9 @@ async function handlePluginAuth(plugin: { auth: PluginAuth }, provider: string, 
         prompts.log.error("Failed to authorize")
       }
       if (result.type === "success") {
-        const saveProvider = result.provider ?? provider
-        if ("refresh" in result) {
-          const { type: _, provider: __, refresh, access, expires, ...extraFields } = result
-          await put(saveProvider, {
-            type: "oauth",
-            refresh,
-            access,
-            expires,
-            ...extraFields,
-          })
-        }
-        if ("key" in result) {
-          await put(saveProvider, {
-            type: "api",
-            key: result.key,
-          })
-        }
+        const saveProvider = await saveAuthResult(provider, result)
         prompts.log.success("Login successful")
+        await runOAuthFollowup(saveProvider, authorize)
       }
     }
 

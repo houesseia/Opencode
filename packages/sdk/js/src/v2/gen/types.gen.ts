@@ -986,6 +986,54 @@ export type EventSessionDeleted = {
   }
 }
 
+export type EventUsageUpdated = {
+  type: "usage.updated"
+  properties: {
+    provider: string
+    snapshot: {
+      primary: {
+        usedPercent: number
+        windowMinutes: number | null
+        resetsAt: number | null
+      } | null
+      secondary: {
+        usedPercent: number
+        windowMinutes: number | null
+        resetsAt: number | null
+      } | null
+      tertiary: {
+        usedPercent: number
+        windowMinutes: number | null
+        resetsAt: number | null
+      } | null
+      credits: {
+        hasCredits: boolean
+        unlimited: boolean
+        balance: string | null
+        total?: number | null
+        used?: number | null
+        remaining?: number | null
+      } | null
+      planType:
+        | "guest"
+        | "free"
+        | "go"
+        | "plus"
+        | "pro"
+        | "free_workspace"
+        | "team"
+        | "business"
+        | "education"
+        | "quorum"
+        | "k12"
+        | "enterprise"
+        | "edu"
+        | null
+      updatedAt: number
+    }
+  }
+}
+
 export type SyncEventMessageUpdated = {
   type: "sync"
   name: "message.updated.1"
@@ -1155,6 +1203,7 @@ export type GlobalEvent = {
     | EventSessionCreated
     | EventSessionUpdated
     | EventSessionDeleted
+    | EventUsageUpdated
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -1684,6 +1733,7 @@ export type OAuth = {
   type: "oauth"
   refresh: string
   access: string
+  usage?: string
   expires: number
   accountId?: string
   enterpriseUrl?: string
@@ -1978,6 +2028,15 @@ export type ProviderAuthAuthorization = {
   url: string
   method: "auto" | "code"
   instructions: string
+  followup?: {
+    message: string
+  }
+}
+
+export type ProviderAuthFollowupAuthorization = {
+  url: string
+  method: "auto" | "code"
+  instructions: string
 }
 
 export type Symbol = {
@@ -2074,6 +2133,7 @@ export type Event =
   | EventSessionCreated
   | EventSessionUpdated
   | EventSessionDeleted
+  | EventUsageUpdated
 
 export type McpStatusConnected = {
   status: "connected"
@@ -4372,6 +4432,83 @@ export type QuestionRejectResponses = {
 
 export type QuestionRejectResponse = QuestionRejectResponses[keyof QuestionRejectResponses]
 
+export type UsageGetData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    provider?: string
+    refresh?: boolean
+    command?: string
+    modelProviderID?: string
+    showUsageProviderScope?: "current" | "all"
+    showUsageValueMode?: "used" | "remaining"
+  }
+  url: "/usage"
+}
+
+export type UsageGetResponses = {
+  /**
+   * Usage response
+   */
+  200: {
+    entries: Array<{
+      provider: string
+      displayName: string
+      snapshot: {
+        primary: {
+          usedPercent: number
+          windowMinutes: number | null
+          resetsAt: number | null
+        } | null
+        secondary: {
+          usedPercent: number
+          windowMinutes: number | null
+          resetsAt: number | null
+        } | null
+        tertiary: {
+          usedPercent: number
+          windowMinutes: number | null
+          resetsAt: number | null
+        } | null
+        credits: {
+          hasCredits: boolean
+          unlimited: boolean
+          balance: string | null
+          total?: number | null
+          used?: number | null
+          remaining?: number | null
+        } | null
+        planType:
+          | "guest"
+          | "free"
+          | "go"
+          | "plus"
+          | "pro"
+          | "free_workspace"
+          | "team"
+          | "business"
+          | "education"
+          | "quorum"
+          | "k12"
+          | "enterprise"
+          | "edu"
+          | null
+        updatedAt: number
+      }
+    }>
+    error?: string
+    errors?: Array<{
+      provider: string
+      message: string
+    }>
+    mode?: "used" | "remaining"
+  }
+}
+
+export type UsageGetResponse = UsageGetResponses[keyof UsageGetResponses]
+
 export type ProviderListData = {
   body?: never
   path?: never
@@ -4503,6 +4640,90 @@ export type ProviderOauthCallbackResponses = {
 }
 
 export type ProviderOauthCallbackResponse = ProviderOauthCallbackResponses[keyof ProviderOauthCallbackResponses]
+
+export type ProviderOauthFollowupAuthorizeData = {
+  body?: {
+    /**
+     * Auth method index
+     */
+    method: number
+  }
+  path: {
+    /**
+     * Provider ID
+     */
+    providerID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/provider/{providerID}/oauth/followup/authorize"
+}
+
+export type ProviderOauthFollowupAuthorizeErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ProviderOauthFollowupAuthorizeError =
+  ProviderOauthFollowupAuthorizeErrors[keyof ProviderOauthFollowupAuthorizeErrors]
+
+export type ProviderOauthFollowupAuthorizeResponses = {
+  /**
+   * Follow-up authorization info
+   */
+  200: ProviderAuthFollowupAuthorization
+}
+
+export type ProviderOauthFollowupAuthorizeResponse =
+  ProviderOauthFollowupAuthorizeResponses[keyof ProviderOauthFollowupAuthorizeResponses]
+
+export type ProviderOauthFollowupCallbackData = {
+  body?: {
+    /**
+     * Auth method index
+     */
+    method: number
+    /**
+     * OAuth authorization code
+     */
+    code?: string
+  }
+  path: {
+    /**
+     * Provider ID
+     */
+    providerID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/provider/{providerID}/oauth/followup/callback"
+}
+
+export type ProviderOauthFollowupCallbackErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+}
+
+export type ProviderOauthFollowupCallbackError =
+  ProviderOauthFollowupCallbackErrors[keyof ProviderOauthFollowupCallbackErrors]
+
+export type ProviderOauthFollowupCallbackResponses = {
+  /**
+   * Follow-up callback processed successfully
+   */
+  200: boolean
+}
+
+export type ProviderOauthFollowupCallbackResponse =
+  ProviderOauthFollowupCallbackResponses[keyof ProviderOauthFollowupCallbackResponses]
 
 export type SyncStartData = {
   body?: never
