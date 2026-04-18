@@ -48,6 +48,33 @@ export type StreamRequest = StreamInput & {
   abort: AbortSignal
 }
 
+/** Assemble final system prompt from agent/provider prompt, custom parts, and user override. */
+export function buildSystem(input: {
+  agent: Agent.Info
+  model: Provider.Model
+  parts: string[]
+  user?: { system?: string }
+}): string[] {
+  return [
+    [
+      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
+      ...input.parts,
+      ...(input.user?.system ? [input.user.system] : []),
+    ]
+      .filter((x) => x)
+      .join("\n"),
+  ]
+}
+
+/** Rejoin system prompt into 2-part structure for prompt-prefix caching if header unchanged. */
+export function rejoinSystemForCaching(system: string[], header: string) {
+  if (system.length > 2 && system[0] === header) {
+    const rest = system.slice(1)
+    system.length = 0
+    system.push(header, rest.join("\n"))
+  }
+}
+
 export type Event = Result["fullStream"] extends AsyncIterable<infer T> ? T : never
 
 export interface Interface {
@@ -96,32 +123,9 @@ const live: Layer.Layer<
       // TODO: move this to a proper hook
       const isOpenaiOauth = item.id === "openai" && info?.type === "oauth"
 
-      const system: string[] = []
-      system.push(
-        [
-          // use agent prompt otherwise provider prompt
-          ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
-          // any custom prompt passed into this call
-          ...input.system,
-          // any custom prompt from last user message
-          ...(input.user.system ? [input.user.system] : []),
-        ]
-          .filter((x) => x)
-          .join("\n"),
-      )
-
-      const header = system[0]
-      yield* plugin.trigger(
-        "experimental.chat.system.transform",
-        { sessionID: input.sessionID, model: input.model },
-        { system },
-      )
-      // rejoin to maintain 2-part structure for caching if header unchanged
-      if (system.length > 2 && system[0] === header) {
-        const rest = system.slice(1)
-        system.length = 0
-        system.push(header, rest.join("\n"))
-      }
+      // input.system is already the final system prompt — assembled and transformed
+      // via buildSystem() and transformSystem() in the caller (prompt.ts)
+      const system = input.system
 
       const variant =
         !input.small && input.model.variants && input.user.model.variant
