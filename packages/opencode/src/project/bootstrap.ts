@@ -20,17 +20,25 @@ export const InstanceBootstrap = Effect.gen(function* () {
   yield* Config.Service.use((svc) => svc.get())
   // Plugin can mutate config so it has to be initialized before anything else.
   yield* Plugin.Service.use((svc) => svc.init())
+
+  // Fast group: await so downstream handlers can safely read these services.
   yield* Effect.all(
     [
-      LSP.Service,
-      ShareNext.Service,
-      Format.Service,
-      File.Service,
-      FileWatcher.Service,
-      Vcs.Service,
-      Snapshot.Service,
-    ].map((s) => Effect.forkDetach(s.use((i) => i.init()))),
-  ).pipe(Effect.withSpan("InstanceBootstrap.init"))
+      LSP.Service.use((i) => i.init()),
+      ShareNext.Service.use((i) => i.init()),
+      Format.Service.use((i) => i.init()),
+      File.Service.use((i) => i.init()),
+      Snapshot.Service.use((i) => i.init()),
+    ],
+    { concurrency: "unbounded" },
+  ).pipe(Effect.withSpan("InstanceBootstrap.fast"))
+
+  // Deferred group: forkDetach so their blocking init (subscribe, git branch) does not delay
+  // the request. Failures are swallowed by the detached fiber — instance remains healthy.
+  yield* Effect.all([
+    Effect.forkDetach(FileWatcher.Service.use((i) => i.init())),
+    Effect.forkDetach(Vcs.Service.use((i) => i.init())),
+  ])
 
   yield* Bus.Service.use((svc) =>
     svc.subscribeCallback(Command.Event.Executed, async (payload) => {
