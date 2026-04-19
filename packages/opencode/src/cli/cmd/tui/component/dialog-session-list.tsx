@@ -2,7 +2,8 @@ import { useDialog } from "@tui/ui/dialog"
 import { DialogSelect } from "@tui/ui/dialog-select"
 import { useRoute } from "@tui/context/route"
 import { useSync } from "@tui/context/sync"
-import { createMemo, createResource, createSignal, onMount } from "solid-js"
+import { createMemo, createSignal, createResource, onMount, Show } from "solid-js"
+import { useKeyboard } from "@opentui/solid"
 import { Locale } from "@/util"
 import { useProject } from "@tui/context/project"
 import { useKeybind } from "../context/keybind"
@@ -10,6 +11,8 @@ import { useTheme } from "../context/theme"
 import { useSDK } from "../context/sdk"
 import { Flag } from "@/flag/flag"
 import { DialogSessionRename } from "./dialog-session-rename"
+import { DialogSessionMigrate } from "./dialog-session-migrate"
+import { useKV } from "../context/kv"
 import { Keybind } from "@/util"
 import { createDebouncedSignal } from "../util/signal"
 import { useToast } from "../ui/toast"
@@ -174,6 +177,14 @@ export function DialogSessionList() {
     dialog.setSize("large")
   })
 
+  useKeyboard((evt) => {
+    if (keybind.match("session_migrate", evt)) {
+      evt.preventDefault()
+      evt.stopPropagation()
+      dialog.replace(() => <DialogSessionMigrate />)
+    }
+  })
+
   return (
     <DialogSelect
       title="Sessions"
@@ -246,6 +257,11 @@ export function DialogSessionList() {
           onTrigger: async (option) => {
             dialog.replace(() => <DialogSessionRename session={option.value} />)
           },
+        },
+        {
+          keybind: keybind.all.session_migrate?.[0],
+          title: "migrate",
+          onTrigger: () => {},
         },
         {
           keybind: Keybind.parse("ctrl+w")[0],

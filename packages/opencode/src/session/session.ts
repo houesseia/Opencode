@@ -1,5 +1,6 @@
 import { Slug } from "@opencode-ai/shared/util/slug"
 import path from "path"
+import fs from "fs"
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
 import { Decimal } from "decimal.js"
@@ -783,7 +784,8 @@ export function* listGlobal(input?: {
             .from(SessionTable)
             .where(and(...conditions))
         : db.select().from(SessionTable)
-    return query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id)).limit(limit).all()
+    const result = query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id)).limit(limit).all()
+    return result
   })
 
   const ids = [...new Set(rows.map((row) => row.project_id))]
@@ -810,4 +812,64 @@ export function* listGlobal(input?: {
     const project = projects.get(row.project_id) ?? null
     yield { ...fromRow(row), project }
   }
+}
+
+export function* listOrphans() {
+  const rows = Database.use((db) =>
+    db.select().from(SessionTable).where(isNull(SessionTable.parent_id)).orderBy(desc(SessionTable.time_updated)).all(),
+  )
+
+  const items = Database.use((db) =>
+    db
+      .select({ id: ProjectTable.id, name: ProjectTable.name, worktree: ProjectTable.worktree })
+      .from(ProjectTable)
+      .all(),
+  )
+  const projects = new Map<string, ProjectInfo>()
+  const worktrees: Array<{ id: string; worktree: string }> = []
+  for (const item of items) {
+    projects.set(item.id, {
+      id: item.id,
+      name: item.name ?? undefined,
+      worktree: item.worktree,
+    })
+    if (item.id !== ProjectID.global && item.worktree !== "/") {
+      worktrees.push({ id: item.id, worktree: item.worktree })
+    }
+  }
+
+  for (const row of rows) {
+    // Case 1: directory no longer exists on disk
+    if (!fs.existsSync(row.directory)) {
+      const project = projects.get(row.project_id) ?? null
+      yield { ...fromRow(row), project }
+      continue
+    }
+    // Case 2: global session whose directory is inside a known project worktree
+    if (row.project_id === ProjectID.global) {
+      const misplaced = worktrees.some(
+        (w) => row.directory === w.worktree || row.directory.startsWith(w.worktree + path.sep),
+      )
+      if (misplaced) {
+        const project = projects.get(row.project_id) ?? null
+        yield { ...fromRow(row), project }
+      }
+    }
+  }
+}
+
+export async function migrate(input: { sessionID: SessionID; projectID: ProjectID; directory: string }) {
+  Database.use((db) => {
+    db.update(SessionTable)
+      .set({ project_id: input.projectID, directory: input.directory })
+      .where(eq(SessionTable.id, input.sessionID))
+      .run()
+    db.update(SessionTable)
+      .set({ project_id: input.projectID, directory: input.directory })
+      .where(eq(SessionTable.parent_id, input.sessionID))
+      .run()
+  })
+  const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, input.sessionID)).get())
+  if (!row) throw new Error(`Session not found after migration: ${input.sessionID}`)
+  return fromRow(row)
 }

@@ -21,6 +21,7 @@ import { Log } from "@/util"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
 import { ModelID, ProviderID } from "@/provider/schema"
+import { ProjectID } from "@/project/schema"
 import { errors } from "../../error"
 import { lazy } from "@/util/lazy"
 import { Bus } from "@/bus"
@@ -99,6 +100,32 @@ export const SessionRoutes = lazy(() =>
           const svc = yield* SessionStatus.Service
           return Object.fromEntries(yield* svc.list())
         }),
+    )
+    .get(
+      "/orphans",
+      describeRoute({
+        summary: "List orphaned sessions",
+        description:
+          "Get sessions whose directory no longer exists on disk. These sessions may have been orphaned when a project was moved or deleted.",
+        operationId: "session.orphans",
+        responses: {
+          200: {
+            description: "List of orphaned sessions",
+            content: {
+              "application/json": {
+                schema: resolver(Session.GlobalInfo.array()),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => {
+        const sessions: Session.GlobalInfo[] = []
+        for (const session of Session.listOrphans()) {
+          sessions.push(session)
+        }
+        return c.json(sessions)
+      },
     )
     .get(
       "/:sessionID",
@@ -395,6 +422,44 @@ export const SessionRoutes = lazy(() =>
           const svc = yield* Session.Service
           return yield* svc.fork({ ...body, sessionID })
         }),
+    )
+    .post(
+      "/:sessionID/migrate",
+      describeRoute({
+        summary: "Migrate session",
+        description: "Migrate a session to a new project and directory. Also migrates child sessions (sub-agents).",
+        operationId: "session.migrate",
+        responses: {
+          200: {
+            description: "Migrated session",
+            content: {
+              "application/json": {
+                schema: resolver(Session.Info),
+              },
+            },
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      validator(
+        "json",
+        z.object({
+          projectID: ProjectID.zod,
+          directory: z.string(),
+        }),
+      ),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const body = c.req.valid("json")
+        const result = await Session.migrate({ ...body, sessionID })
+        return c.json(result)
+      },
     )
     .post(
       "/:sessionID/abort",
