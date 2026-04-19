@@ -1,8 +1,8 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { type Accessor, batch, createEffect, createMemo, onCleanup } from "solid-js"
+import { type Accessor, batch, createEffect, createMemo, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
-import { useCheckServerHealth } from "@/utils/server-health"
+import { isPlaceholderServerUrl, useCheckServerHealth } from "@/utils/server-health"
 
 type StoredProject = { worktree: string; expanded: boolean }
 type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
@@ -23,7 +23,7 @@ export function serverName(conn?: ServerConnection.Any, ignoreDisplayName = fals
 
 function projectsKey(key: ServerConnection.Key) {
   if (!key) return ""
-  if (key === "sidecar") return "local"
+  if (key === "sidecar" || key === "local:windows") return "local"
   if (isLocalHost(key)) return "local"
   return key
 }
@@ -81,7 +81,7 @@ export namespace ServerConnection {
         return Key.make(conn.http.url)
       case "sidecar": {
         if (conn.variant === "wsl") return Key.make(`wsl:${conn.distro}`)
-        return Key.make("sidecar")
+        return Key.make("local:windows")
       }
       case "ssh":
         return Key.make(`ssh:${conn.host}`)
@@ -171,6 +171,13 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       if (state.active !== input) setState("active", input)
     }
 
+    function nextActiveKey(exclude?: ServerConnection.Key) {
+      const available = allServers().filter((conn) => ServerConnection.key(conn) !== exclude)
+      const preferred = available.find((conn) => ServerConnection.key(conn) === props.defaultServer)
+      const next = preferred ?? available[0]
+      return next ? ServerConnection.key(next) : props.defaultServer
+    }
+
     function add(input: ServerConnection.Http) {
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
@@ -192,26 +199,32 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       batch(() => {
         setStore("list", list)
         if (state.active === key) {
-          const next = list[0]
-          setState("active", next ? ServerConnection.Key.make(url(next)) : props.defaultServer)
+          setState("active", nextActiveKey(key))
         }
       })
     }
 
     const isReady = createMemo(() => ready() && !!state.active)
 
-    const check = (conn: ServerConnection.Any) => checkServerHealth(conn.http).then((x) => x.healthy)
+    const check = (conn: ServerConnection.Any) =>
+      checkServerHealth(conn.http).then((x) => {
+        if (!x.healthy) {
+          // Electron's console-message bridge only preserves the first
+          // console argument, so pre-stringify everything into one string.
+          console.warn(
+            `[server health] unhealthy key=${ServerConnection.key(conn)} url=${conn.http.url} hasAuth=${!!(
+              conn.http.username || conn.http.password
+            )}`,
+          )
+        }
+        return x.healthy
+      })
 
     createEffect(() => {
-      const current_ = current()
-      if (!current_) return
-
-      if (props.disableHealthCheck) {
-        setState("healthy", true)
-        return
-      }
-      setState("healthy", undefined)
-      onCleanup(startHealthPolling(current_))
+      const key = state.active
+      if (typeof window === "undefined") return
+      window.__OPENCODE__ ??= {}
+      window.__OPENCODE__.activeServer = key
     })
 
     const origin = createMemo(() => projectsKey(state.active))
@@ -219,9 +232,40 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const current: Accessor<ServerConnection.Any | undefined> = createMemo(
       () => allServers().find((s) => ServerConnection.key(s) === state.active) ?? allServers()[0],
     )
+    const healthTarget = createMemo(() => {
+      const conn = current()
+      if (!conn) return ""
+      return [ServerConnection.key(conn), conn.http.url, conn.http.username ?? "", conn.http.password ?? ""].join("\n")
+    })
+
+    createEffect(() => {
+      healthTarget()
+      const current_ = untrack(current)
+      if (!current_) return
+
+      if (props.disableHealthCheck) {
+        setState("healthy", true)
+        return
+      }
+      if (isPlaceholderServerUrl(current_.http.url)) {
+        setState("healthy", false)
+        return
+      }
+      setState("healthy", undefined)
+      console.log(`[server health] start polling key=${ServerConnection.key(current_)} url=${current_.http.url}`)
+      onCleanup(startHealthPolling(current_))
+    })
+
+    createEffect(() => {
+      const list = allServers()
+      if (!list.length) return
+      if (list.some((conn) => ServerConnection.key(conn) === state.active)) return
+      setState("active", nextActiveKey(state.active))
+    })
+
     const isLocal = createMemo(() => {
       const c = current()
-      return (c?.type === "sidecar" && c.variant === "base") || (c?.type === "http" && isLocalHost(c.http.url))
+      return c?.type === "sidecar" || (c?.type === "http" && isLocalHost(c.http.url))
     })
 
     return {

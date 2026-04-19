@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
-import { createServer } from "node:net"
+import * as nodeHttp from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Event } from "electron"
 import { app, BrowserWindow, dialog } from "electron"
 import pkg from "electron-updater"
+import { drizzle } from "drizzle-orm/node-sqlite"
+import type { Server } from "virtual:opencode-server"
 
 import contextMenu from "electron-context-menu"
 contextMenu({ showSaveImageAs: true, showLookUpSelection: false, showSearchWithGoogle: false })
@@ -34,17 +36,17 @@ app.setAppUserModelId(appId)
 app.setPath("userData", join(app.getPath("appData"), appId))
 const { autoUpdater } = pkg
 
-import type { InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
+import type { InitStep, ServerReadyData, SqliteMigrationProgress } from "../preload/types"
 import { checkAppExists, resolveAppPath, wslPath } from "./apps"
-import { CHANNEL, UPDATER_ENABLED } from "./constants"
+import { CHANNEL, UPDATER_ENABLED, WSL_SERVERS_KEY } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand, sendSqliteMigrationProgress } from "./ipc"
 import { initLogging } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { createMenu } from "./menu"
-import { getDefaultServerUrl, getWslConfig, setDefaultServerUrl, setWslConfig, spawnLocalServer } from "./server"
+import { allocatePort, getDefaultServerUrl, setDefaultServerUrl, spawnLocalServer, spawnWslSidecar } from "./server"
+import { getStore } from "./store"
+import { createWslServersController } from "./wsl-servers"
 import { createLoadingWindow, createMainWindow, setBackgroundColor, setDockIcon } from "./windows"
-import { drizzle } from "drizzle-orm/node-sqlite/driver"
-import type { Server } from "virtual:opencode-server"
 
 const initEmitter = new EventEmitter()
 let initStep: InitStep = { phase: "server_waiting" }
@@ -56,11 +58,35 @@ const loadingComplete = defer<void>()
 const pendingDeepLinks: string[] = []
 
 const serverReady = defer<ServerReadyData>()
+void serverReady.promise.catch(() => undefined)
 const logger = initLogging()
+const wslServers = createWslServersController(
+  app.getVersion(),
+  async (distro) => {
+    logger.log("spawning wsl sidecar", { distro })
+    return spawnWslSidecar(distro, {
+      onLine: (line) => logger.log("wsl sidecar", { distro, stream: line.stream, text: line.text }),
+    })
+  },
+  {
+    log: (message, meta) => logger.log(message, meta),
+    error: (message, meta) => logger.error(message, meta),
+  },
+)
 
 logger.log("app starting", {
   version: app.getVersion(),
   packaged: app.isPackaged,
+})
+// NOTE: the first getStore() call here is intentional — it is the earliest
+// point after `app.setName` / `app.setPath("userData", ...)` have run, so
+// electron-store correctly resolves its root to the channel-specific
+// userData dir (`...desktop.dev` in dev) rather than the package.json name.
+logger.log("config paths", {
+  userData: app.getPath("userData"),
+  settingsStore: getStore().path,
+  wslServersKey: WSL_SERVERS_KEY,
+  wslServers: getStore().get(WSL_SERVERS_KEY) ?? null,
 })
 
 setupApp()
@@ -68,6 +94,14 @@ setupApp()
 function setupApp() {
   ensureLoopbackNoProxy()
   app.commandLine.appendSwitch("proxy-bypass-list", "<-loopback>")
+
+  process.on("uncaughtException", (error) => {
+    logger.error("main process uncaught exception", error)
+  })
+
+  process.on("unhandledRejection", (reason) => {
+    logger.error("main process unhandled rejection", reason)
+  })
 
   if (!app.requestSingleInstanceLock()) {
     app.quit()
@@ -91,15 +125,18 @@ function setupApp() {
 
   app.on("before-quit", () => {
     killSidecar()
+    wslServers.stopAll()
   })
 
   app.on("will-quit", () => {
     killSidecar()
+    wslServers.stopAll()
   })
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
       killSidecar()
+      wslServers.stopAll()
       app.exit(0)
     })
   }
@@ -135,11 +172,23 @@ async function initialize() {
   const sqliteDone = needsMigration ? defer<void>() : undefined
   let overlay: BrowserWindow | null = null
 
-  const port = await getSidecarPort()
+  const port = await allocatePort()
   const hostname = "127.0.0.1"
   const url = `http://${hostname}:${port}`
   const password = randomUUID()
+  const key = "local:windows"
 
+  const startupData: ServerReadyData = {
+    url,
+    username: "opencode",
+    password,
+    local: {
+      key,
+      url,
+      username: "opencode",
+      password,
+    },
+  }
   const loadingTask = (async () => {
     logger.log("sidecar connection started", { url })
 
@@ -154,7 +203,7 @@ async function initialize() {
       const { Database, JsonMigration } = await import("virtual:opencode-server")
       await JsonMigration.run(drizzle({ client: Database.Client().$client }), {
         progress: (event: { current: number; total: number }) => {
-          const percent = Math.round(event.current / event.total) * 100
+          const percent = Math.round((event.current / event.total) * 100)
           initEmitter.emit("sqlite", { type: "InProgress", value: percent })
         },
       })
@@ -167,23 +216,40 @@ async function initialize() {
       await sqliteDone?.promise
     }
 
-    logger.log("spawning sidecar", { url })
-    const { listener, health } = await spawnLocalServer(hostname, port, password)
-    server = listener
-    serverReady.resolve({
-      url,
-      username: "opencode",
-      password,
-    })
+    logger.log("spawning windows sidecar", { url })
+    let startupError: Error | null = null
+    const startup = await (async () => {
+      try {
+        return await spawnLocalServer(hostname, port, password)
+      } catch (error) {
+        startupError = asError(error)
+        logger.error("windows sidecar startup failed", startupError)
+        return undefined
+      }
+    })()
+    server = startup?.listener ?? null
 
-    await Promise.race([
-      health.wait,
-      delay(30_000).then(() => {
-        throw new Error("Sidecar health check timed out")
-      }),
-    ]).catch((error) => {
-      logger.error("sidecar health check failed", error)
-    })
+    // Initialize WSL sidecars in parallel; failures do not block app startup.
+    void wslServers.initialize().catch((error) => logger.error("wsl server initialization failed", asError(error)))
+
+    if (startup) {
+      await Promise.race([
+        startup.health.wait,
+        delay(30_000).then(() => {
+          throw new Error("Sidecar health check timed out")
+        }),
+      ])
+        .then(() => {
+          serverReady.resolve(startupData)
+        })
+        .catch((error) => {
+          startupError = asError(error)
+          logger.error("sidecar health check failed", startupError)
+          serverReady.reject(startupError)
+        })
+    } else {
+      serverReady.reject(startupError ?? new Error("Local server startup failed"))
+    }
 
     logger.log("loading task finished")
   })()
@@ -197,6 +263,7 @@ async function initialize() {
     const show = await Promise.race([loadingTask.then(() => false), delay(1_000).then(() => true)])
     if (show) {
       overlay = createLoadingWindow(globals)
+      wireWindowDiagnostics(overlay, "loading")
       await delay(1_000)
     }
   }
@@ -209,9 +276,65 @@ async function initialize() {
   }
 
   mainWindow = createMainWindow(globals)
+  wireWindowDiagnostics(mainWindow, "main")
   wireMenu()
 
   overlay?.close()
+}
+
+function wireWindowDiagnostics(win: BrowserWindow, label: string) {
+  win.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+    // Render `message` as a block so multi-line stack traces survive; the
+    // previous shape stuffed the message into a JSON object which escaped
+    // `\n` and made stacks unreadable.
+    const location = sourceId ? ` [${sourceId}:${line}]` : ""
+    const text = `${label} renderer${location}\n${message}`
+    if (level >= 3) {
+      logger.error(text)
+      return
+    }
+    if (level >= 2) {
+      logger.warn(text)
+      return
+    }
+    logger.log(text)
+  })
+
+  win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    logger.error(`${label} renderer failed load`, {
+      errorCode,
+      errorDescription,
+      validatedURL,
+      isMainFrame,
+    })
+  })
+
+  win.webContents.on("render-process-gone", (_event, details) => {
+    logger.error(`${label} renderer process gone`, details)
+  })
+
+  win.webContents.on("preload-error", (_event, path, error) => {
+    logger.error(`${label} preload error`, {
+      path,
+      error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    })
+  })
+
+  // DevTools accelerators on Windows/Linux where the menu isn't created.
+  win.webContents.on("before-input-event", (_event, input) => {
+    if (input.type !== "keyDown") return
+    const key = input.key
+    const toggle =
+      key === "F12" ||
+      (input.control && input.shift && (key === "I" || key === "i")) ||
+      (input.meta && input.alt && (key === "I" || key === "i"))
+    if (!toggle) return
+    win.webContents.toggleDevTools()
+  })
+
+  win.on("unresponsive", () => {
+    logger.error(`${label} window became unresponsive`)
+  })
 }
 
 function wireMenu() {
@@ -222,16 +345,14 @@ function wireMenu() {
       void checkForUpdates(true)
     },
     reload: () => mainWindow?.reload(),
-    relaunch: () => {
-      killSidecar()
-      app.relaunch()
-      app.exit(0)
-    },
+    relaunch: () => relaunchApp(),
   })
 }
 
 registerIpcHandlers({
+  httpFetch: (input) => bridgedHttpFetch(input),
   killSidecar: () => killSidecar(),
+  relaunch: () => relaunchApp(),
   awaitInitialization: async (sendStep) => {
     sendStep(initStep)
     const listener = (step: InitStep) => sendStep(step)
@@ -245,15 +366,29 @@ registerIpcHandlers({
       initEmitter.off("step", listener)
     }
   },
+  getWslServersState: () => wslServers.getState(),
+  onWslServersEvent: (listener) => wslServers.subscribe(listener),
+  wslServersProbeRuntime: () => wslServers.probeRuntime(),
+  wslServersRefreshDistros: () => wslServers.refreshDistros(),
+  wslServersInstallWsl: () => wslServers.installWsl(),
+  wslServersInstallDistro: (name) => wslServers.installDistro(name),
+  wslServersProbeDistro: (name) => wslServers.probeDistro(name),
+  wslServersProbeOpencode: (name) => wslServers.probeOpencode(name),
+  wslServersInstallOpencode: (name) => wslServers.installOpencode(name),
+  wslServersOpenTerminal: (name) => wslServers.openTerminal(name),
+  wslServersAddServer: (distro) => wslServers.addServer(distro),
+  wslServersRemoveServer: (id) => wslServers.removeServer(id),
+  wslServersStartServer: (id) => wslServers.startServer(id),
+  wslServersStopServer: (id) => wslServers.stopServer(id),
+  wslServersCancelJob: () => wslServers.cancelJob(),
+  wslServersUpdateAcknowledgements: (id, acks) => wslServers.updateAcknowledgements(id, acks),
   getDefaultServerUrl: () => getDefaultServerUrl(),
   setDefaultServerUrl: (url) => setDefaultServerUrl(url),
-  getWslConfig: () => Promise.resolve(getWslConfig()),
-  setWslConfig: (config: WslConfig) => setWslConfig(config),
   getDisplayBackend: async () => null,
   setDisplayBackend: async () => undefined,
   parseMarkdown: async (markdown) => parseMarkdown(markdown),
   checkAppExists: async (appName) => checkAppExists(appName),
-  wslPath: async (path, mode) => wslPath(path, mode),
+  wslPath: async (path, mode, distro) => wslPath(path, mode, distro),
   resolveAppPath: async (appName) => resolveAppPath(appName),
   loadingWindowComplete: () => loadingComplete.resolve(),
   runUpdater: async (alertOnFail) => checkForUpdates(alertOnFail),
@@ -266,6 +401,91 @@ function killSidecar() {
   if (!server) return
   server.stop()
   server = null
+}
+
+function relaunchApp() {
+  // app.exit() skips before-quit / will-quit, so relaunch callers must
+  // explicitly stop sidecars here rather than relying on process hooks.
+  killSidecar()
+  wslServers.stopAll()
+  app.relaunch()
+  app.exit(0)
+}
+
+// Uses node:http directly rather than global fetch (undici). On Windows,
+// undici pools keep-alive sockets across requests; the WSL2 port proxy
+// silently drops idle loopback sockets, so reusing one hangs until timeout.
+// `agent: false` + `Connection: close` forces a fresh TCP connection per
+// request, which is the only reliable way to hit a WSL-forwarded port.
+function bridgedHttpFetch(input: {
+  url: string
+  method: string
+  headers: Record<string, string>
+  body?: string
+  timeoutMs?: number
+}): Promise<{
+  status: number
+  statusText: string
+  headers: Record<string, string>
+  body: string
+}> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL
+    try {
+      parsed = new URL(input.url)
+    } catch (error) {
+      reject(new Error(`httpFetch: invalid url ${input.url}: ${String(error)}`))
+      return
+    }
+    if (parsed.protocol !== "http:") {
+      reject(new Error(`httpFetch: only http: is supported (got ${parsed.protocol})`))
+      return
+    }
+
+    const req = nodeHttp.request({
+      host: parsed.hostname,
+      port: parsed.port ? Number(parsed.port) : 80,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: input.method,
+      headers: { ...input.headers, connection: "close" },
+      agent: false,
+    })
+
+    const timeoutMs = input.timeoutMs ?? 15_000
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`httpFetch: timeout after ${timeoutMs}ms (${input.method} ${input.url})`))
+    })
+
+    req.once("error", (error) => {
+      const err = error as NodeJS.ErrnoException
+      const detail = [err.name, err.code, err.message].filter(Boolean).join(" | ")
+      reject(new Error(`httpFetch: ${detail || "unknown error"}`))
+    })
+
+    req.once("response", (res) => {
+      const chunks: Buffer[] = []
+      res.on("data", (chunk: Buffer) => chunks.push(chunk))
+      res.once("end", () => {
+        const headers: Record<string, string> = {}
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue
+          headers[key] = Array.isArray(value) ? value.join(", ") : String(value)
+        }
+        resolve({
+          status: res.statusCode ?? 0,
+          statusText: res.statusMessage ?? "",
+          headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        })
+      })
+      res.once("error", (error) => {
+        reject(new Error(`httpFetch response error: ${String(error)}`))
+      })
+    })
+
+    if (input.body !== undefined) req.write(input.body)
+    req.end()
+  })
 }
 
 function ensureLoopbackNoProxy() {
@@ -286,29 +506,6 @@ function ensureLoopbackNoProxy() {
 
   upsert("NO_PROXY")
   upsert("no_proxy")
-}
-
-async function getSidecarPort() {
-  const fromEnv = process.env.OPENCODE_PORT
-  if (fromEnv) {
-    const parsed = Number.parseInt(fromEnv, 10)
-    if (!Number.isNaN(parsed)) return parsed
-  }
-
-  return await new Promise<number>((resolve, reject) => {
-    const server = createServer()
-    server.on("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address()
-      if (typeof address !== "object" || !address) {
-        server.close()
-        reject(new Error("Failed to get port"))
-        return
-      }
-      const port = address.port
-      server.close(() => resolve(port))
-    })
-  })
 }
 
 function sqliteFileExists() {
@@ -374,6 +571,7 @@ async function checkUpdate() {
 async function installUpdate() {
   if (!updateReady) return
   killSidecar()
+  wslServers.stopAll()
   autoUpdater.quitAndInstall()
 }
 
@@ -422,6 +620,10 @@ async function checkForUpdates(alertOnFail: boolean) {
 
 function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function asError(error: unknown) {
+  return error instanceof Error ? error : new Error(String(error))
 }
 
 function defer<T>() {

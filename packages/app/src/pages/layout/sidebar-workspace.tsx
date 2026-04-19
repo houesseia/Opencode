@@ -16,6 +16,7 @@ import { type Session } from "@opencode-ai/sdk/v2/client"
 import { type LocalProject } from "@/context/layout"
 import { loadSessionsQuery, useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
+import { useServer } from "@/context/server"
 import { NewSessionItem, SessionItem, SessionSkeleton } from "./sidebar-items"
 import { sortedRootSessions, workspaceKey } from "./helpers"
 import { useQuery } from "@tanstack/solid-query"
@@ -52,6 +53,17 @@ export type WorkspaceSidebarContext = {
   showResetWorkspaceDialog: (root: string, directory: string) => void
   showDeleteWorkspaceDialog: (root: string, directory: string) => void
   setScrollContainerRef: (el: HTMLDivElement | undefined, mobile?: boolean) => void
+}
+
+const WORKSPACE_SORTABLE_PREFIX = "workspace:"
+
+export function workspaceSortableId(directory: string) {
+  return `${WORKSPACE_SORTABLE_PREFIX}${directory}`
+}
+
+export function workspaceSortableDirectory(id: string | undefined) {
+  if (!id?.startsWith(WORKSPACE_SORTABLE_PREFIX)) return
+  return id.slice(WORKSPACE_SORTABLE_PREFIX.length)
 }
 
 export const WorkspaceDragOverlay = (props: {
@@ -300,7 +312,7 @@ export const SortableWorkspace = (props: {
   const params = useParams()
   const globalSync = useGlobalSync()
   const language = useLanguage()
-  const sortable = createSortable(props.directory)
+  const sortable = createSortable(workspaceSortableId(props.directory))
   const [workspaceStore, setWorkspaceStore] = globalSync.child(props.directory, { bootstrap: false })
   const [menu, setMenu] = createStore({
     open: false,
@@ -308,18 +320,27 @@ export const SortableWorkspace = (props: {
   })
   const slug = createMemo(() => base64Encode(props.directory))
   const sessions = createMemo(() => sortedRootSessions(workspaceStore, props.sortNow()))
-  const local = createMemo(() => props.directory === props.project.worktree)
+  // Guard against `props.project` being transiently undefined during a
+  // server-switch cascade. The parent renders
+  //   <For each={workspaces()}>{(dir) => <SortableWorkspace project={project()!} ... />}</For>
+  // where `project()` can flip to undefined while the enclosing <Show when={project()}>
+  // gate hasn't yet unmounted this child. Bootstrap's setStore can then fire
+  // these memos with stale props.
+  const local = createMemo(() => props.directory === (props.project?.worktree ?? ""))
   const active = createMemo(() => workspaceKey(props.ctx.currentDir()) === workspaceKey(props.directory))
+  const server = useServer()
   const workspaceValue = createMemo(() => {
     const branch = workspaceStore.vcs?.branch
     const name = branch ?? getFilename(props.directory)
-    return props.ctx.workspaceName(props.directory, props.project.id, branch) ?? name
+    const projectId = props.project?.id
+    if (!projectId) return name
+    return props.ctx.workspaceName(props.directory, projectId, branch) ?? name
   })
   const open = createMemo(() => props.ctx.workspaceExpanded(props.directory, local()))
   const boot = createMemo(() => open() || active())
   const count = createMemo(() => sessions()?.length ?? 0)
   const hasMore = createMemo(() => workspaceStore.sessionTotal > count())
-  const query = useQuery(() => ({ ...loadSessionsQuery(props.project.worktree) }))
+  const query = useQuery(() => ({ ...loadSessionsQuery(props.project.worktree, server.key) }))
   const busy = createMemo(() => props.ctx.isBusy(props.directory))
   const loading = () => query.isLoading
   const touch = createMediaQuery("(hover: none)")
@@ -343,7 +364,7 @@ export const SortableWorkspace = (props: {
       InlineEditor={props.ctx.InlineEditor}
       renameWorkspace={props.ctx.renameWorkspace}
       setEditor={props.ctx.setEditor}
-      projectId={props.project.id}
+      projectId={props.project?.id ?? ""}
     />
   )
 
@@ -412,7 +433,7 @@ export const SortableWorkspace = (props: {
                 openEditor={props.ctx.openEditor}
                 showResetWorkspaceDialog={props.ctx.showResetWorkspaceDialog}
                 showDeleteWorkspaceDialog={props.ctx.showDeleteWorkspaceDialog}
-                root={props.project.worktree}
+                root={props.project?.worktree ?? props.directory}
                 clearHoverProjectSoon={props.ctx.clearHoverProjectSoon}
                 navigateToNewSession={() => navigate(`/${slug()}/session`)}
               />
@@ -446,19 +467,34 @@ export const LocalWorkspace = (props: {
 }): JSX.Element => {
   const globalSync = useGlobalSync()
   const language = useLanguage()
+  const server = useServer()
+  // Same guard pattern as SortableWorkspace: the parent passes
+  // `project={project()!}` but `project()` can transiently flip to
+  // undefined during a server-switch cascade before this component
+  // unmounts, so every reactive memo reading props.project has to
+  // tolerate undefined.
+  const worktree = createMemo(() => props.project?.worktree ?? "")
   const workspace = createMemo(() => {
-    const [store, setStore] = globalSync.child(props.project.worktree)
+    const dir = worktree()
+    if (!dir) return undefined
+    const [store, setStore] = globalSync.child(dir)
     return { store, setStore }
   })
-  const slug = createMemo(() => base64Encode(props.project.worktree))
-  const sessions = createMemo(() => sortedRootSessions(workspace().store, props.sortNow()))
+  const slug = createMemo(() => (worktree() ? base64Encode(worktree()) : ""))
+  const sessions = createMemo(() => {
+    const store = workspace()?.store
+    return store ? sortedRootSessions(store, props.sortNow()) : []
+  })
+  const booted = createMemo((prev) => prev || workspace()?.store.status === "complete", false)
   const count = createMemo(() => sessions()?.length ?? 0)
-  const query = useQuery(() => ({ ...loadSessionsQuery(props.project.worktree) }))
-  const hasMore = createMemo(() => workspace().store.sessionTotal > count())
-  const loading = () => query.isLoading && count() === 0
+  const query = useQuery(() => ({ ...loadSessionsQuery(worktree(), server.key) }))
+  const loading = createMemo(() => query.isPending && count() === 0)
+  const hasMore = createMemo(() => (workspace()?.store.sessionTotal ?? 0) > count())
   const loadMore = async () => {
-    workspace().setStore("limit", (limit) => (limit ?? 0) + 5)
-    await globalSync.project.loadSessions(props.project.worktree)
+    const dir = worktree()
+    if (!dir) return
+    workspace()?.setStore("limit", (limit) => (limit ?? 0) + 5)
+    await globalSync.project.loadSessions(dir)
   }
 
   return (

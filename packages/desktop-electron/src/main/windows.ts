@@ -134,7 +134,9 @@ export function createLoadingWindow(globals: Globals) {
 function loadWindow(win: BrowserWindow, html: string) {
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) {
-    const url = new URL(html, devUrl)
+    const base = new URL(devUrl)
+    if (base.hostname === "localhost") base.hostname = "127.0.0.1"
+    const url = new URL(html, base)
     void win.loadURL(url.toString())
     return
   }
@@ -157,7 +159,9 @@ function injectGlobals(win: BrowserWindow, globals: Globals) {
 
 function wireZoom(win: BrowserWindow) {
   win.webContents.setZoomFactor(1)
-  win.webContents.on("zoom-changed", () => {
-    win.webContents.setZoomFactor(1)
-  })
+  // Disable Chromium's touch/pinch zoom. Keyboard and wheel zoom are handled
+  // in the renderer so the Solid `webviewZoom` signal stays the single source
+  // of truth; a stray `zoom-changed` handler here would race with the renderer
+  // and intermittently snap the factor back to 1.
+  void win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => undefined)
 }

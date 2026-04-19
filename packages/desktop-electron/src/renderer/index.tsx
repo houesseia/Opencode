@@ -1,5 +1,57 @@
 // @refresh reload
 
+// V8's default Error.stackTraceLimit truncates at 10 frames; raise it so
+// reported errors come with a useful frame budget.
+Error.stackTraceLimit = 200
+
+// Install global error listeners before any other module runs so that
+// uncaught errors and rejected promises reach the main process with their
+// full stacks intact. Electron's `console-message` event only forwards the
+// rethrow site, so without these we lose the originating frame.
+window.addEventListener("error", (event) => {
+  const err = event.error
+  const stack = err instanceof Error ? err.stack : null
+  console.error(
+    "[renderer uncaught]",
+    stack ?? event.message,
+    stack ? "" : `${event.filename}:${event.lineno}:${event.colno}`,
+  )
+})
+
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason
+  // Log as much as possible: stack for Errors, JSON for plain objects with
+  // a fallback to a tagged shape so we never end up with just
+  // "[object Object]" in main.log.
+  if (reason instanceof Error) {
+    console.error("[renderer unhandled rejection]", reason.stack ?? reason.message ?? String(reason))
+    return
+  }
+  let serialized: string
+  try {
+    serialized = JSON.stringify(
+      reason,
+      (_key, value) => {
+        if (value instanceof Error) {
+          return { __error: true, name: value.name, message: value.message, stack: value.stack }
+        }
+        return value
+      },
+      2,
+    )
+  } catch {
+    serialized = String(reason)
+  }
+  console.error(
+    "[renderer unhandled rejection]",
+    `type=${typeof reason}`,
+    `ctor=${reason?.constructor?.name ?? "null"}`,
+    `keys=${reason && typeof reason === "object" ? Object.keys(reason).join(",") : "n/a"}`,
+    "value:",
+    serialized,
+  )
+})
+
 import {
   ACCEPTED_FILE_EXTENSIONS,
   ACCEPTED_FILE_TYPES,
@@ -13,16 +65,20 @@ import {
   PlatformProvider,
   ServerConnection,
   useCommand,
+  type WslServersEvent,
+  type WslServersState,
 } from "@opencode-ai/app"
 import type { AsyncStorage } from "@solid-primitives/storage"
 import { MemoryRouter } from "@solidjs/router"
-import { createEffect, createResource, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { render } from "solid-js/web"
 import pkg from "../../package.json"
 import { initI18n, t } from "./i18n"
 import { UPDATER_ENABLED } from "./updater"
-import { webviewZoom } from "./webview-zoom"
+import { webviewZoom, zoomIn, zoomOut, zoomReset } from "./webview-zoom"
 import "./styles.css"
+import { Button } from "@opencode-ai/ui/button"
+import { Splash } from "@opencode-ai/ui/logo"
 import { useTheme } from "@opencode-ai/ui/theme"
 
 const root = document.getElementById("root")
@@ -48,6 +104,21 @@ const listenForDeepLinks = () => {
   return window.api.onDeepLink((urls) => emitDeepLinks(urls))
 }
 
+function LocalServerStartupError(props: { message: string }) {
+  return (
+    <div class="h-dvh w-screen flex flex-col items-center justify-center bg-background-base gap-6 p-6">
+      <div class="flex flex-col items-center max-w-md text-center">
+        <Splash class="w-12 h-15 mb-4" />
+        <p class="text-16-medium text-text-strong">Local Server failed to start</p>
+        <p class="mt-2 text-12-regular text-text-weak whitespace-pre-wrap break-words">{props.message}</p>
+        <Button variant="secondary" size="large" class="mt-4" onClick={() => window.api.relaunch()}>
+          Relaunch
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 const createPlatform = (): Platform => {
   const os = (() => {
     const ua = navigator.userAgent
@@ -57,17 +128,67 @@ const createPlatform = (): Platform => {
     return undefined
   })()
 
+  const activeWslDistro = () => {
+    const key = window.__OPENCODE__?.activeServer
+    if (!key || !key.startsWith("wsl:")) return undefined
+    return key.slice("wsl:".length)
+  }
+
   const wslHome = async () => {
-    if (os !== "windows" || !window.__OPENCODE__?.wsl) return undefined
-    return window.api.wslPath("~", "windows").catch(() => undefined)
+    const distro = activeWslDistro()
+    if (!distro) return undefined
+    return window.api.wslPath("~", "windows", distro).catch(() => undefined)
+  }
+
+  // SSE endpoints must keep a live connection; IPC-bridged fetch buffers the
+  // whole response body in main before returning, which breaks streams.
+  const isStreamingPath = (pathname: string) =>
+    pathname.endsWith("/event") || pathname === "/global/event" || pathname.endsWith("/pty/read")
+
+  // Chromium's network stack on Windows frequently stalls on WSL2-forwarded
+  // loopback ports (happy-eyeballs to [::1] hits the WSL port proxy which
+  // only binds v4). Node/undici in main has no such issue, so we route WSL
+  // loopback requests through the main process. `localhost`/`[::1]` are also
+  // loopback spellings we need to catch.
+  const isLoopback = (hostname: string) =>
+    hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]"
+
+  const shouldBridge = (url: URL) => {
+    if (!activeWslDistro()) return false
+    if (url.protocol !== "http:") return false
+    if (!isLoopback(url.hostname)) return false
+    if (isStreamingPath(url.pathname)) return false
+    return true
+  }
+
+  const bridgedFetch = async (request: Request, timeoutMs?: number) => {
+    const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.clone().text()
+    const res = await window.api.httpFetch({
+      url: request.url,
+      method: request.method,
+      headers: Object.fromEntries(request.headers.entries()),
+      body,
+      timeoutMs,
+    })
+    // Null-body statuses (101/204/205/304) must be constructed with a null
+    // body or the Response constructor throws `Response with null body
+    // status cannot have body`. The IPC layer always hands us `res.body` as
+    // a string, so coerce to null for these statuses.
+    const nullBody = res.status === 101 || res.status === 204 || res.status === 205 || res.status === 304
+    return new Response(nullBody ? null : res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    })
   }
 
   const handleWslPicker = async <T extends string | string[]>(result: T | null): Promise<T | null> => {
-    if (!result || !window.__OPENCODE__?.wsl) return result
+    const distro = activeWslDistro()
+    if (!result || !distro) return result
     if (Array.isArray(result)) {
-      return Promise.all(result.map((path) => window.api.wslPath(path, "linux").catch(() => path))) as any
+      return Promise.all(result.map((path) => window.api.wslPath(path, "linux", distro).catch(() => path))) as any
     }
-    return window.api.wslPath(result, "linux").catch(() => result) as any
+    return window.api.wslPath(result, "linux", distro).catch(() => result) as any
   }
 
   const storage = (() => {
@@ -96,6 +217,8 @@ const createPlatform = (): Platform => {
       return api
     }
   })()
+
+  const wslServersApi = os === "windows" ? window.api.wslServers : undefined
 
   return {
     platform: "desktop",
@@ -137,8 +260,9 @@ const createPlatform = (): Platform => {
       if (os === "windows") {
         const resolvedApp = app ? await window.api.resolveAppPath(app).catch(() => null) : null
         const resolvedPath = await (async () => {
-          if (window.__OPENCODE__?.wsl) {
-            const converted = await window.api.wslPath(path, "windows").catch(() => null)
+          const distro = activeWslDistro()
+          if (distro) {
+            const converted = await window.api.wslPath(path, "windows", distro).catch(() => null)
             if (converted) return converted
           }
           return path
@@ -190,18 +314,47 @@ const createPlatform = (): Platform => {
     },
 
     fetch: (input, init) => {
-      if (input instanceof Request) return fetch(input)
-      return fetch(input, init)
-    },
-
-    getWslEnabled: async () => {
-      const next = await window.api.getWslConfig().catch(() => null)
-      if (next) return next.enabled
-      return window.__OPENCODE__!.wsl ?? false
-    },
-
-    setWslEnabled: async (enabled) => {
-      await window.api.setWslConfig({ enabled })
+      const request = input instanceof Request ? (init ? new Request(input, init) : input) : new Request(input, init)
+      const url = (() => {
+        try {
+          return new URL(request.url, location.href)
+        } catch {
+          return null
+        }
+      })()
+      if (!url || !shouldBridge(url)) {
+        if (input instanceof Request && !init) return fetch(input)
+        return fetch(request)
+      }
+      // Propagate the request's own abort signal to the bridge via a finite
+      // timeout. If nothing set one we default to 15s so connects can't hang
+      // forever waiting on a dead WSL port proxy.
+      const signal = request.signal
+      const timeoutMs = 15_000
+      return new Promise<Response>((resolve, reject) => {
+        let settled = false
+        const onAbort = () => {
+          if (settled) return
+          settled = true
+          reject(new DOMException("Aborted", "AbortError"))
+        }
+        if (signal?.aborted) return onAbort()
+        signal?.addEventListener("abort", onAbort, { once: true })
+        bridgedFetch(request, timeoutMs).then(
+          (res) => {
+            if (settled) return
+            settled = true
+            signal?.removeEventListener("abort", onAbort)
+            resolve(res)
+          },
+          (err) => {
+            if (settled) return
+            settled = true
+            signal?.removeEventListener("abort", onAbort)
+            reject(err)
+          },
+        )
+      })
     },
 
     getDefaultServer: async () => {
@@ -213,6 +366,8 @@ const createPlatform = (): Platform => {
     setDefaultServer: async (url: string | null) => {
       await window.api.setDefaultServerUrl(url)
     },
+
+    wslServers: wslServersApi,
 
     getDisplayBackend: async () => {
       return window.api.getDisplayBackend().catch(() => null)
@@ -243,6 +398,9 @@ const createPlatform = (): Platform => {
 
 let menuTrigger = null as null | ((id: string) => void)
 window.api.onMenuCommand((id) => {
+  if (id === "zoom.in") return zoomIn()
+  if (id === "zoom.out") return zoomOut()
+  if (id === "zoom.reset") return zoomReset()
   menuTrigger?.(id)
 })
 listenForDeepLinks()
@@ -263,8 +421,19 @@ render(() => {
 
   const [windowCount] = createResource(() => window.api.getWindowCount())
 
-  // Fetch sidecar credentials (available immediately, before health check)
-  const [sidecar] = createResource(() => window.api.awaitInitialization(() => undefined))
+  const [startup] = createResource(async () => {
+    try {
+      return {
+        error: null,
+        sidecar: await window.api.awaitInitialization(() => undefined),
+      }
+    } catch (error) {
+      return {
+        error: error instanceof Error ? error.message : String(error),
+        sidecar: null,
+      }
+    }
+  })
 
   const [defaultServer] = createResource(() =>
     platform.getDefaultServer?.().then((url) => {
@@ -273,21 +442,53 @@ render(() => {
   )
   const [locale] = createResource(loadLocale)
 
-  const servers = () => {
-    const data = sidecar()
-    if (!data) return []
-    const server: ServerConnection.Sidecar = {
-      displayName: "Local Server",
-      type: "sidecar",
-      variant: "base",
-      http: {
-        url: data.url,
-        username: data.username ?? undefined,
-        password: data.password ?? undefined,
-      },
-    }
-    return [server] as ServerConnection.Any[]
+  const [wslServers, setWslServers] = createSignal<WslServersState | null>(null)
+  if (platform.wslServers) {
+    void platform.wslServers.getState().then((state) => setWslServers(state))
+    const off = platform.wslServers.subscribe((event: WslServersEvent) => setWslServers(event.state))
+    onCleanup(off)
   }
+
+  const servers = createMemo(() => {
+    const data = startup.latest?.sidecar
+    const list: ServerConnection.Any[] = []
+    if (data) {
+      list.push({
+        displayName: "Local Server",
+        type: "sidecar",
+        variant: "base",
+        http: {
+          url: data.local.url,
+          username: data.local.username ?? undefined,
+          password: data.local.password ?? undefined,
+        },
+      })
+    }
+    const wsl = wslServers()
+    if (wsl) {
+      for (const item of wsl.servers) {
+        const runtime = item.runtime
+        const http =
+          runtime.kind === "ready"
+            ? {
+                url: runtime.url,
+                username: runtime.username ?? undefined,
+                password: runtime.password ?? undefined,
+              }
+            : {
+                url: `http://wsl-${item.config.distro}.invalid`,
+              }
+        list.push({
+          displayName: item.config.distro,
+          type: "sidecar",
+          variant: "wsl",
+          distro: item.config.distro,
+          http,
+        })
+      }
+    }
+    return list
+  })
 
   function handleClick(e: MouseEvent) {
     const link = (e.target as HTMLElement).closest("a.external-link") as HTMLAnchorElement | null
@@ -325,11 +526,17 @@ render(() => {
   return (
     <PlatformProvider value={platform}>
       <AppBaseProviders locale={locale.latest}>
-        <Show when={!defaultServer.loading && !sidecar.loading && !windowCount.loading && !locale.loading}>
+        <Show when={!defaultServer.loading && !startup.loading && !windowCount.loading && !locale.loading}>
           {(_) => {
+            if (startup.latest?.error) {
+              return <LocalServerStartupError message={startup.latest.error} />
+            }
             return (
               <AppInterface
-                defaultServer={defaultServer.latest ?? ServerConnection.Key.make("sidecar")}
+                defaultServer={
+                  defaultServer.latest ??
+                  ServerConnection.Key.make(startup.latest?.sidecar?.local.key ?? "local:windows")
+                }
                 servers={servers()}
                 router={MemoryRouter}
               >

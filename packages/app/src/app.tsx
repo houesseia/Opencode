@@ -1,5 +1,7 @@
 import "@/index.css"
+import { Button } from "@opencode-ai/ui/button"
 import { I18nProvider } from "@opencode-ai/ui/context"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { DialogProvider } from "@opencode-ai/ui/context/dialog"
 import { FileComponentProvider } from "@opencode-ai/ui/context/file"
 import { MarkedProvider } from "@opencode-ai/ui/context/marked"
@@ -12,7 +14,9 @@ import { type BaseRouterProps, Navigate, Route, Router } from "@solidjs/router"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import { Effect } from "effect"
 import {
+  batch,
   type Component,
+  createEffect,
   createMemo,
   createResource,
   createSignal,
@@ -26,6 +30,7 @@ import {
   Suspense,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
+import { serverSwitching, withServerSwitchOverlay } from "@/utils/server-switch"
 import { CommandProvider } from "@/context/command"
 import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
@@ -37,6 +42,7 @@ import { LayoutProvider } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
+import { usePlatform } from "@/context/platform"
 import { PromptProvider } from "@/context/prompt"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
 import { SettingsProvider } from "@/context/settings"
@@ -44,7 +50,7 @@ import { TerminalProvider } from "@/context/terminal"
 import DirectoryLayout from "@/pages/directory-layout"
 import Layout from "@/pages/layout"
 import { ErrorPage } from "./pages/error"
-import { useCheckServerHealth } from "./utils/server-health"
+import { isPlaceholderServerUrl, useCheckServerHealth } from "./utils/server-health"
 
 const HomeRoute = lazy(() => import("@/pages/home"))
 const loadSession = () => import("@/pages/session")
@@ -73,7 +79,7 @@ declare global {
     __OPENCODE__?: {
       updaterEnabled?: boolean
       deepLinks?: string[]
-      wsl?: boolean
+      activeServer?: string
     }
     api?: {
       setTitlebar?: (theme: { mode: "light" | "dark" }) => Promise<void>
@@ -161,74 +167,94 @@ function ConnectionGate(props: ParentProps<{ disableHealthCheck?: boolean }>) {
   const checkServerHealth = useCheckServerHealth()
 
   const [checkMode, setCheckMode] = createSignal<"blocking" | "background">("blocking")
+  const healthTarget = createMemo(() => {
+    const current = server.current
+    if (props.disableHealthCheck || !current) return ""
+    return [
+      ServerConnection.key(current),
+      current.type,
+      current.http.url,
+      current.http.username ?? "",
+      current.http.password ?? "",
+    ].join("\n")
+  })
+
+  createEffect(() => {
+    healthTarget()
+    setCheckMode("blocking")
+  })
 
   // performs repeated health check with a grace period for
   // non-http connections, otherwise fails instantly
-  const [startupHealthCheck, healthCheckActions] = createResource(() =>
-    props.disableHealthCheck
-      ? true
-      : Effect.gen(function* () {
-          if (!server.current) return true
-          const { http, type } = server.current
+  const [startupHealthCheck, healthCheckActions] = createResource(
+    healthTarget,
+    () =>
+      props.disableHealthCheck
+        ? true
+        : Effect.gen(function* () {
+            if (!server.current) return true
+            const { http, type } = server.current
+            if (isPlaceholderServerUrl(http.url)) return false
 
-          while (true) {
-            const res = yield* Effect.promise(() => checkServerHealth(http))
-            if (res.healthy) return true
-            if (checkMode() === "background" || type === "http") return false
-          }
-        }).pipe(
-          Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(false) }),
-          Effect.ensuring(Effect.sync(() => setCheckMode("background"))),
-          Effect.runPromise,
-        ),
+            while (true) {
+              const res = yield* Effect.promise(() => checkServerHealth(http))
+              if (res.healthy) return true
+              if (checkMode() === "background" || type === "http") return false
+            }
+          }).pipe(
+            Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(false) }),
+            Effect.ensuring(Effect.sync(() => setCheckMode("background"))),
+            Effect.runPromise,
+          ),
+  )
+
+  const splash = (
+    <div class="h-dvh w-screen flex flex-col items-center justify-center bg-background-base">
+      <Splash class="w-16 h-20 opacity-50 animate-pulse" />
+    </div>
   )
 
   return (
-    <Suspense
-      fallback={
-        <div class="h-dvh w-screen flex flex-col items-center justify-center bg-background-base">
-          <Splash class="w-16 h-20 opacity-50 animate-pulse" />
-        </div>
-      }
-    >
-      {/*<Show
-        when={checkMode() === "blocking" ? !startupHealthCheck.loading : startupHealthCheck.state !== "pending"}
-        fallback={
-          <div class="h-dvh w-screen flex flex-col items-center justify-center bg-background-base">
-            <Splash class="w-16 h-20 opacity-50 animate-pulse" />
-          </div>
-        }
-      >*/}
-      {checkMode() === "blocking" ? startupHealthCheck() : startupHealthCheck.latest}
+    <Suspense fallback={splash}>
       <Show
-        when={startupHealthCheck()}
-        fallback={
-          <ConnectionError
-            onRetry={() => {
-              if (checkMode() === "background") void healthCheckActions.refetch()
-            }}
-            onServerSelected={(key) => {
-              setCheckMode("blocking")
-              server.setActive(key)
-              void healthCheckActions.refetch()
-            }}
-          />
-        }
+        when={checkMode() === "blocking" ? !startupHealthCheck.loading : startupHealthCheck.state !== "pending"}
+        fallback={splash}
       >
-        {props.children}
+        <Show
+          when={startupHealthCheck()}
+          fallback={
+            <ConnectionError
+              onRetry={() => {
+                if (checkMode() === "background") void healthCheckActions.refetch()
+              }}
+              onServerSelected={(key) => {
+                void withServerSwitchOverlay(() => {
+                  batch(() => {
+                    setCheckMode("blocking")
+                    server.setActive(key)
+                  })
+                })
+              }}
+            />
+          }
+        >
+          {props.children}
+        </Show>
       </Show>
-      {/*</Show>*/}
     </Suspense>
   )
 }
 
 function ConnectionError(props: { onRetry?: () => void; onServerSelected?: (key: ServerConnection.Key) => void }) {
+  const dialog = useDialog()
   const language = useLanguage()
+  const platform = usePlatform()
   const server = useServer()
   const others = () => server.list.filter((s) => ServerConnection.key(s) !== server.key)
   const name = createMemo(() => server.name || server.key)
   const serverToken = "\u0000server\u0000"
   const unreachable = createMemo(() => language.t("app.server.unreachable", { server: serverToken }).split(serverToken))
+  const canManage = createMemo(() => server.current?.type === "sidecar" && server.current?.variant === "wsl")
 
   const timer = setInterval(() => props.onRetry?.(), 1000)
   onCleanup(() => clearInterval(timer))
@@ -243,6 +269,34 @@ function ConnectionError(props: { onRetry?: () => void; onServerSelected?: (key:
           {unreachable()[1]}
         </p>
         <p class="mt-1 text-12-regular text-text-weak">{language.t("app.server.retrying")}</p>
+        <Show when={canManage() && !!platform.wslServers}>
+          <Button
+            variant="secondary"
+            size="large"
+            class="mt-4"
+            onClick={() => {
+              void import("@/components/dialog-select-server")
+                .then((x) => {
+                  dialog.show(() => (
+                    <x.DialogSelectServer
+                      onNavigateHome={() => {
+                        // We're above the Router here so useNavigate() isn't available.
+                        // Update the browser URL directly; after server.setActive fires
+                        // ServerKey remounts the Router which picks up "/" on init.
+                        // Harmless under MemoryRouter (Electron), which restarts at "/".
+                        if (typeof window !== "undefined" && window.history?.replaceState) {
+                          window.history.replaceState(null, "", "/")
+                        }
+                      }}
+                    />
+                  ))
+                })
+                .catch((err) => console.error("Failed to load server dialog", err))
+            }}
+          >
+            Manage servers
+          </Button>
+        </Show>
       </div>
       <Show when={others().length > 0}>
         <div class="flex flex-col gap-2 w-full max-w-sm">
@@ -285,6 +339,12 @@ export function AppInterface(props: {
   router?: Component<BaseRouterProps>
   disableHealthCheck?: boolean
 }) {
+  // ServerKey wraps the whole Router so that switching `server.key` throws
+  // away any session / pty state from the previous server. Preserving the
+  // route across servers doesn't work because session ids, pty ids, and
+  // most URL-addressable resources are server-scoped — you'd 404 on every
+  // fetch. The click handler that swaps servers also navigates back to "/"
+  // so the fresh MemoryRouter doesn't try to re-resolve a now-dead URL.
   return (
     <ServerProvider
       defaultServer={props.defaultServer}
@@ -292,6 +352,11 @@ export function AppInterface(props: {
       servers={props.servers}
     >
       <ConnectionGate disableHealthCheck={props.disableHealthCheck}>
+        <Show when={serverSwitching()}>
+          <div class="fixed inset-0 z-[2147483647] bg-background-base flex flex-col items-center justify-center pointer-events-auto">
+            <Splash class="w-16 h-20 opacity-50 animate-pulse" />
+          </div>
+        </Show>
         <ServerKey>
           <GlobalSDKProvider>
             <GlobalSyncProvider>

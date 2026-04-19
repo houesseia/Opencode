@@ -6,15 +6,16 @@ import { Tabs } from "@opencode-ai/ui/tabs"
 import { useMutation } from "@tanstack/solid-query"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useNavigate } from "@solidjs/router"
-import { type Accessor, createEffect, createMemo, For, type JSXElement, onCleanup, Show } from "solid-js"
+import { type Accessor, batch, createEffect, createMemo, For, type JSXElement, onCleanup, Show, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { ServerHealthIndicator, ServerRow } from "@/components/server/server-row"
 import { useLanguage } from "@/context/language"
 import { usePlatform } from "@/context/platform"
 import { useSDK } from "@/context/sdk"
-import { normalizeServerUrl, ServerConnection, useServer } from "@/context/server"
+import { ServerConnection, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
-import { useCheckServerHealth, type ServerHealth } from "@/utils/server-health"
+import { isPlaceholderServerUrl, useCheckServerHealth, type ServerHealth } from "@/utils/server-health"
+import { withServerSwitchOverlay } from "@/utils/server-switch"
 
 const pollMs = 10_000
 
@@ -55,13 +56,23 @@ const listServersByHealth = (
 const useServerHealth = (servers: Accessor<ServerConnection.Any[]>, enabled: Accessor<boolean>) => {
   const checkServerHealth = useCheckServerHealth()
   const [status, setStatus] = createStore({} as Record<ServerConnection.Key, ServerHealth | undefined>)
+  const pollKey = createMemo(() =>
+    enabled()
+      ? servers()
+          .map((conn) =>
+            [ServerConnection.key(conn), conn.http.url, conn.http.username ?? "", conn.http.password ?? ""].join("\n"),
+          )
+          .join("\n\n")
+      : "",
+  )
 
   createEffect(() => {
     if (!enabled()) {
       setStatus(reconcile({}))
       return
     }
-    const list = servers()
+    pollKey()
+    const list = untrack(servers)
     let dead = false
 
     const refresh = async () => {
@@ -90,7 +101,7 @@ const useDefaultServerKey = (
   get: (() => string | Promise<string | null | undefined> | null | undefined) | undefined,
 ) => {
   const [state, setState] = createStore({
-    url: undefined as string | undefined,
+    key: undefined as ServerConnection.Key | undefined,
     tick: 0,
   })
 
@@ -99,7 +110,7 @@ const useDefaultServerKey = (
     let dead = false
     const result = get?.()
     if (!result) {
-      setState("url", undefined)
+      setState("key", undefined)
       onCleanup(() => {
         dead = true
       })
@@ -109,7 +120,7 @@ const useDefaultServerKey = (
     if (result instanceof Promise) {
       void result.then((next) => {
         if (dead) return
-        setState("url", next ? normalizeServerUrl(next) : undefined)
+        setState("key", next ? ServerConnection.Key.make(next) : undefined)
       })
       onCleanup(() => {
         dead = true
@@ -117,18 +128,14 @@ const useDefaultServerKey = (
       return
     }
 
-    setState("url", normalizeServerUrl(result))
+    setState("key", ServerConnection.Key.make(result))
     onCleanup(() => {
       dead = true
     })
   })
 
   return {
-    key: () => {
-      const u = state.url
-      if (!u) return
-      return ServerConnection.key({ type: "http", http: { url: u } })
-    },
+    key: () => state.key,
     refresh: () => setState("tick", (value) => value + 1),
   }
 }
@@ -280,7 +287,7 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
               <For each={sortedServers()}>
                 {(s) => {
                   const key = ServerConnection.key(s)
-                  const blocked = () => health[key]?.healthy === false
+                  const blocked = () => isPlaceholderServerUrl(s.http.url) || health[key]?.healthy === false
                   return (
                     <button
                       type="button"
@@ -292,8 +299,18 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
                       aria-disabled={blocked()}
                       onClick={() => {
                         if (blocked()) return
-                        navigate("/")
-                        queueMicrotask(() => server.setActive(key))
+                        void withServerSwitchOverlay(() => {
+                          batch(() => {
+                            if (server.key !== key) {
+                              if (typeof window !== "undefined" && window.history?.replaceState) {
+                                window.history.replaceState(null, "", "/")
+                              }
+                            } else {
+                              navigate("/")
+                            }
+                            server.setActive(key)
+                          })
+                        })
                       }}
                     >
                       <ServerHealthIndicator health={health[key]} />
@@ -329,7 +346,10 @@ export function StatusPopoverBody(props: { shown: Accessor<boolean> }) {
                   const run = ++dialogRun
                   void import("./dialog-select-server").then((x) => {
                     if (dialogDead || dialogRun !== run) return
-                    dialog.show(() => <x.DialogSelectServer />, defaultServer.refresh)
+                    dialog.show(
+                      () => <x.DialogSelectServer onNavigateHome={() => navigate("/")} />,
+                      defaultServer.refresh,
+                    )
                   })
                 }}
               >
