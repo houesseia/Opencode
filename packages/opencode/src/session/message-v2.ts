@@ -694,7 +694,10 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         msg.info.error &&
         !(
           AbortedError.isInstance(msg.info.error) &&
-          msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+          msg.parts.some(
+            (part) =>
+              part.type !== "step-start" && part.type !== "reasoning" && !(part.type === "text" && part.text === ""),
+          )
         )
       ) {
         continue
@@ -709,7 +712,13 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           assistantMessage.parts.push({
             type: "text",
             text: part.text,
-            ...(differentModel ? {} : { providerMetadata: part.metadata }),
+            // Empty text parts between reasoning blocks must survive the AI SDK's
+            // internal convertToLanguageModelPrompt filter, which strips text parts
+            // where text==="" and providerOptions==null. Fall back to {} so the
+            // downstream filter sees a non-null value and preserves the part.
+            // Removing an empty text part shifts thinking block positions and
+            // invalidates cryptographic signatures.
+            ...(differentModel ? {} : { providerMetadata: part.text === "" && !part.metadata ? {} : part.metadata }),
           })
         if (part.type === "step-start")
           assistantMessage.parts.push({
