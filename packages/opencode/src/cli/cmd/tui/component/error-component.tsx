@@ -3,7 +3,7 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import * as Clipboard from "@tui/util/clipboard"
 import { createSignal } from "solid-js"
 import { InstallationVersion } from "@/installation/version"
-import { win32FlushInputBuffer } from "../win32"
+import { flushInputBuffer } from "../console"
 import { getScrollAcceleration } from "../util/scroll"
 
 export function ErrorComponent(props: {
@@ -20,7 +20,7 @@ export function ErrorComponent(props: {
     await props.onBeforeExit?.()
     renderer.setTerminalTitle("")
     renderer.destroy()
-    win32FlushInputBuffer()
+    flushInputBuffer()
     await props.onExit()
   }
 
