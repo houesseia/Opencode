@@ -64,6 +64,33 @@ type ScanState = {
   dirs: Set<string>
 }
 
+function addLegacy(state: State, dir: string, cfg: Extract<Config.Info["skills"], readonly unknown[]>) {
+  for (const item of cfg) {
+    if (state.skills[item.name]) {
+      log.warn("duplicate skill name", {
+        name: item.name,
+        existing: state.skills[item.name].location,
+        duplicate: path.join(dir, "opencode.json"),
+      })
+    }
+
+    state.skills[item.name] = {
+      name: item.name,
+      description: item.description,
+      location: path.join(dir, "opencode.json"),
+      content: [
+        "# Legacy Inline Skill",
+        "",
+        "This skill was loaded from the legacy `skills` array in `opencode.json`.",
+        "",
+        "```bash",
+        item.command,
+        "```",
+      ].join("\n"),
+    }
+  }
+}
+
 export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly all: () => Effect.Effect<Info[]>
@@ -172,6 +199,14 @@ const discoverSkills = Effect.fnUntraced(function* (
   }
 
   const cfg = yield* config.get()
+  if (Array.isArray(cfg.skills)) {
+    addLegacy(state, directory, cfg.skills)
+    return {
+      matches: Array.from(state.matches),
+      dirs: Array.from(state.dirs),
+    }
+  }
+
   for (const item of cfg.skills?.paths ?? []) {
     const expanded = item.startsWith("~/") ? path.join(os.homedir(), item.slice(2)) : item
     const dir = path.isAbsolute(expanded) ? expanded : path.join(directory, expanded)

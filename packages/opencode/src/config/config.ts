@@ -102,7 +102,9 @@ const InfoSchema = Schema.Struct({
   command: Schema.optional(Schema.Record(Schema.String, ConfigCommand.Info)).annotate({
     description: "Command configuration, see https://opencode.ai/docs/commands",
   }),
-  skills: Schema.optional(ConfigSkills.Info).annotate({ description: "Additional skill folder paths" }),
+  skills: Schema.optional(ConfigSkills.Info).annotate({
+    description: "Additional skill folder paths, remote skill URLs, or legacy inline skills",
+  }),
   watcher: Schema.optional(
     Schema.Struct({
       ignore: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
