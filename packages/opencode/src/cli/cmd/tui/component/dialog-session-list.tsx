@@ -17,6 +17,8 @@ import { DialogWorkspaceCreate, openWorkspaceSession, restoreWorkspaceSession } 
 import { Spinner } from "./spinner"
 import { errorMessage } from "@/util/error"
 import { DialogSessionDeleteFailed } from "./dialog-session-delete-failed"
+import { sessionList } from "../util/session-list"
+import { useTuiConfig } from "../context/tui-config"
 
 type WorkspaceStatus = "connected" | "connecting" | "disconnected" | "error"
 
@@ -29,6 +31,7 @@ export function DialogSessionList() {
   const { theme } = useTheme()
   const sdk = useSDK()
   const toast = useToast()
+  const tui = useTuiConfig()
   const [toDelete, setToDelete] = createSignal<string>()
   const [search, setSearch] = createDebouncedSignal("", 150)
 
@@ -39,7 +42,9 @@ export function DialogSessionList() {
   })
 
   const currentSessionID = createMemo(() => (route.data.type === "session" ? route.data.sessionID : undefined))
+  const fallback = 150
   const sessions = createMemo(() => searchResults() ?? sync.data.session)
+  const isSearching = createMemo(() => search().length > 0)
 
   function createWorkspace() {
     dialog.replace(() => (
@@ -111,63 +116,58 @@ export function DialogSessionList() {
 
   const options = createMemo(() => {
     const today = new Date().toDateString()
-    return sessions()
-      .filter((x) => x.parentID === undefined)
-      .toSorted((a, b) => {
-        const updatedDay = new Date(b.time.updated).setHours(0, 0, 0, 0) - new Date(a.time.updated).setHours(0, 0, 0, 0)
-        if (updatedDay !== 0) return updatedDay
-        return b.time.created - a.time.created
-      })
-      .map((x) => {
-        const workspace = x.workspaceID ? project.workspace.get(x.workspaceID) : undefined
+    const limit = tui.session_list_limit ?? fallback
+    const limited = sessionList(sessions(), limit, currentSessionID(), isSearching())
+    return limited.map((x) => {
+      const workspace = x.workspaceID ? project.workspace.get(x.workspaceID) : undefined
 
-        let workspaceStatus: WorkspaceStatus | null = null
+      let workspaceStatus: WorkspaceStatus | null = null
+      if (x.workspaceID) {
+        workspaceStatus = project.workspace.status(x.workspaceID) || "error"
+      }
+
+      let footer = ""
+      if (Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
         if (x.workspaceID) {
-          workspaceStatus = project.workspace.status(x.workspaceID) || "error"
-        }
-
-        let footer = ""
-        if (Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
-          if (x.workspaceID) {
-            let desc = "unknown"
-            if (workspace) {
-              desc = `${workspace.type}: ${workspace.name}`
-            }
-
-            footer = (
-              <>
-                {desc}{" "}
-                <span
-                  style={{
-                    fg: workspaceStatus === "connected" ? theme.success : theme.error,
-                  }}
-                >
-                  ●
-                </span>
-              </>
-            )
+          let desc = "unknown"
+          if (workspace) {
+            desc = `${workspace.type}: ${workspace.name}`
           }
-        } else {
-          footer = Locale.time(x.time.updated)
-        }
 
-        const date = new Date(x.time.updated)
-        let category = date.toDateString()
-        if (category === today) {
-          category = "Today"
+          footer = (
+            <>
+              {desc}{" "}
+              <span
+                style={{
+                  fg: workspaceStatus === "connected" ? theme.success : theme.error,
+                }}
+              >
+                ●
+              </span>
+            </>
+          )
         }
-        const isDeleting = toDelete() === x.id
-        const status = sync.data.session_status?.[x.id]
-        const isWorking = status?.type === "busy"
-        return {
-          title: isDeleting ? `Press ${keybind.print("session_delete")} again to confirm` : x.title,
-          bg: isDeleting ? theme.error : undefined,
-          value: x.id,
-          category,
-          footer,
-          gutter: isWorking ? <Spinner /> : undefined,
-        }
-      })
+      } else {
+        footer = Locale.time(x.time.updated)
+      }
+
+      const date = new Date(x.time.updated)
+      let category = date.toDateString()
+      if (category === today) {
+        category = "Today"
+      }
+      const isDeleting = toDelete() === x.id
+      const status = sync.data.session_status?.[x.id]
+      const isWorking = status?.type === "busy"
+      return {
+        title: isDeleting ? `Press ${keybind.print("session_delete")} again to confirm` : x.title,
+        bg: isDeleting ? theme.error : undefined,
+        value: x.id,
+        category,
+        footer,
+        gutter: isWorking ? <Spinner /> : undefined,
+      }
+    })
   })
 
   onMount(() => {
