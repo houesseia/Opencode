@@ -2071,7 +2071,7 @@ describe("ProviderTransform.variants", () => {
     expect(result).toEqual({})
   })
 
-  test("deepseek returns empty object", () => {
+  test("deepseek openai-compatible models return reasoning variants", () => {
     const model = createMockModel({
       id: "deepseek/deepseek-chat",
       providerID: "deepseek",
@@ -2082,10 +2082,12 @@ describe("ProviderTransform.variants", () => {
       },
     })
     const result = ProviderTransform.variants(model)
-    expect(result).toEqual({})
+    expect(Object.keys(result)).toEqual(["low", "medium", "high"])
+    expect(result.low).toEqual({ reasoningEffort: "low" })
+    expect(result.high).toEqual({ reasoningEffort: "high" })
   })
 
-  test("minimax returns empty object", () => {
+  test("minimax openai-compatible models return reasoning variants", () => {
     const model = createMockModel({
       id: "minimax/minimax-model",
       providerID: "minimax",
@@ -2096,10 +2098,12 @@ describe("ProviderTransform.variants", () => {
       },
     })
     const result = ProviderTransform.variants(model)
-    expect(result).toEqual({})
+    expect(Object.keys(result)).toEqual(["low", "medium", "high"])
+    expect(result.low).toEqual({ reasoningEffort: "low" })
+    expect(result.high).toEqual({ reasoningEffort: "high" })
   })
 
-  test("glm returns empty object", () => {
+  test("glm openai-compatible models return reasoning variants", () => {
     const model = createMockModel({
       id: "glm/glm-4",
       providerID: "glm",
@@ -2107,6 +2111,22 @@ describe("ProviderTransform.variants", () => {
         id: "glm-4",
         url: "https://api.glm.com",
         npm: "@ai-sdk/openai-compatible",
+      },
+    })
+    const result = ProviderTransform.variants(model)
+    expect(Object.keys(result)).toEqual(["low", "medium", "high"])
+    expect(result.low).toEqual({ reasoningEffort: "low" })
+    expect(result.high).toEqual({ reasoningEffort: "high" })
+  })
+
+  test("deepseek models still return empty object for non-compatible SDKs", () => {
+    const model = createMockModel({
+      id: "deepseek/deepseek-chat",
+      providerID: "deepseek",
+      api: {
+        id: "deepseek-chat",
+        url: "https://api.deepinfra.com",
+        npm: "@ai-sdk/deepinfra",
       },
     })
     const result = ProviderTransform.variants(model)
