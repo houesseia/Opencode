@@ -220,7 +220,13 @@ export function Prompt(props: PromptProps) {
         if (!args.agent) local.agent.set(msg.agent)
         if (msg.model) {
           local.model.set(msg.model)
-          local.model.variant.set(msg.model.variant)
+          const configured = local.model.variant.configured()
+          if (!msg.model.variant || msg.model.variant === configured) {
+            local.model.variant.clear()
+          }
+          if (msg.model.variant && msg.model.variant !== configured) {
+            local.model.variant.set(msg.model.variant)
+          }
         }
       }
     }
@@ -901,8 +907,8 @@ export function Prompt(props: PromptProps) {
   const showVariant = createMemo(() => {
     const variants = local.model.variant.list()
     if (variants.length === 0) return false
-    const current = local.model.variant.current()
-    return !!current
+    const effective = local.model.variant.effective()
+    return !!effective
   })
 
   const agentMetaAlpha = createFadeIn(() => !!local.agent.current(), animationsEnabled)

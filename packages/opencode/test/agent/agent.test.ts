@@ -722,3 +722,21 @@ test("defaultAgent throws when all primary agents are disabled", async () => {
     },
   })
 })
+
+test("agent variant can be set from config", async () => {
+  await using tmp = await tmpdir({
+    config: {
+      agent: {
+        build: { variant: "high" },
+      },
+    },
+  })
+  const build = await load(tmp.path, (svc) => svc.get("build"))
+  expect(build?.variant).toBe("high")
+})
+
+test("agent variant defaults to undefined when not set", async () => {
+  await using tmp = await tmpdir()
+  const build = await load(tmp.path, (svc) => svc.get("build"))
+  expect(build?.variant).toBeUndefined()
+})

@@ -12,6 +12,7 @@ import { useArgs } from "./args"
 import { useSDK } from "./sdk"
 import { RGBA } from "@opentui/core"
 import { Filesystem } from "@/util"
+import { cycleModelVariant, getConfiguredAgentVariant, resolveModelVariant } from "@opencode-ai/shared/util/model-variant"
 
 export function parseModel(model: string) {
   const [providerID, ...rest] = model.split("/")
@@ -118,7 +119,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           providerID: string
           modelID: string
         }[]
-        variant: Record<string, string | undefined>
+        variant: Record<string, string | null | undefined>
       }>({
         ready: false,
         model: {},
@@ -149,7 +150,16 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         .then((x: any) => {
           if (Array.isArray(x.recent)) setModelStore("recent", x.recent)
           if (Array.isArray(x.favorite)) setModelStore("favorite", x.favorite)
-          if (typeof x.variant === "object" && x.variant !== null) setModelStore("variant", x.variant)
+          if (typeof x.variant === "object" && x.variant !== null) {
+            const variant = Object.fromEntries(
+              Object.entries(x.variant).map(([key, value]) => [
+                key,
+                value === "default" ? null : typeof value === "string" || value === null ? value : undefined,
+              ]),
+            ) as Record<string, string | null | undefined>
+            setModelStore("variant", variant)
+            if (Object.values(x.variant).includes("default")) state.pending = true
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -334,6 +344,17 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           })
         },
         variant: {
+          configured() {
+            const a = agent.current()
+            const m = currentModel()
+            if (!m || !a) return undefined
+            const provider = sync.data.provider.find((x) => x.id === m.providerID)
+            const info = provider?.models[m.modelID]
+            return getConfiguredAgentVariant({
+              agent: { model: a.model, variant: a.variant },
+              model: { providerID: m.providerID, modelID: m.modelID, variants: info?.variants },
+            })
+          },
           selected() {
             const m = currentModel()
             if (!m) return undefined
@@ -341,10 +362,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             return modelStore.variant[key]
           },
           current() {
-            const v = this.selected()
-            if (!v) return undefined
-            if (!this.list().includes(v)) return undefined
-            return v
+            return resolveModelVariant({
+              variants: this.list(),
+              selected: this.selected(),
+              configured: this.configured(),
+            })
+          },
+          effective() {
+            return this.current()
           },
           list() {
             const m = currentModel()
@@ -358,23 +383,26 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             const m = currentModel()
             if (!m) return
             const key = `${m.providerID}/${m.modelID}`
-            setModelStore("variant", key, value ?? "default")
+            setModelStore("variant", key, value ?? null)
+            save()
+          },
+          clear() {
+            const m = currentModel()
+            if (!m) return
+            const key = `${m.providerID}/${m.modelID}`
+            setModelStore("variant", key, undefined)
             save()
           },
           cycle() {
             const variants = this.list()
             if (variants.length === 0) return
-            const current = this.current()
-            if (!current) {
-              this.set(variants[0])
-              return
-            }
-            const index = variants.indexOf(current)
-            if (index === -1 || index === variants.length - 1) {
-              this.set(undefined)
-              return
-            }
-            this.set(variants[index + 1])
+            this.set(
+              cycleModelVariant({
+                variants,
+                selected: this.selected(),
+                configured: this.configured(),
+              }),
+            )
           },
         },
       }
