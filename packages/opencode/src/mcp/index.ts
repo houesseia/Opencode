@@ -586,6 +586,13 @@ export const layer = Layer.effect(
         result[key] = s.status[key] ?? { status: "disabled" }
       }
 
+      // Include dynamically registered MCPs not in config
+      for (const [key, v] of Object.entries(s.status)) {
+        if (!(key in result)) {
+          result[key] = v
+        }
+      }
+
       return result
     })
 
@@ -611,6 +618,7 @@ export const layer = Layer.effect(
     const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCP.Info) {
       yield* createAndStore(name, mcp)
       const s = yield* InstanceState.get(state)
+      yield* bus.publish(TuiEvent.McpRefresh, {})
       return { status: s.status }
     })
 
