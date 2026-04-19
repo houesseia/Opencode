@@ -1,4 +1,4 @@
-import type { AuthOAuthResult, Hooks } from "@opencode-ai/plugin"
+import type { AuthOAuthFollowup, AuthOAuthResult, Hooks } from "@opencode-ai/plugin"
 import { NamedError } from "@opencode-ai/shared/util/error"
 import { Auth } from "@/auth"
 import { InstanceState } from "@/effect"
@@ -54,6 +54,19 @@ export class Authorization extends Schema.Class<Authorization>("ProviderAuthAuth
   url: Schema.String,
   method: Schema.Literals(["auto", "code"]),
   instructions: Schema.String,
+  followup: Schema.optional(
+    Schema.Struct({
+      message: Schema.String,
+    }),
+  ),
+}) {
+  static readonly zod = zod(this)
+}
+
+export class FollowupAuthorization extends Schema.Class<FollowupAuthorization>("ProviderAuthFollowupAuthorization")({
+  url: Schema.String,
+  method: Schema.Literals(["auto", "code"]),
+  instructions: Schema.String,
 }) {
   static readonly zod = zod(this)
 }
@@ -70,6 +83,17 @@ export const CallbackInput = Schema.Struct({
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 export type CallbackInput = Schema.Schema.Type<typeof CallbackInput>
 
+export const FollowupAuthorizeInput = Schema.Struct({
+  method: Schema.Number.annotate({ description: "Auth method index" }),
+}).pipe(withStatics((s) => ({ zod: zod(s) })))
+export type FollowupAuthorizeInput = Schema.Schema.Type<typeof FollowupAuthorizeInput>
+
+export const FollowupCallbackInput = Schema.Struct({
+  method: Schema.Number.annotate({ description: "Auth method index" }),
+  code: Schema.optional(Schema.String).annotate({ description: "OAuth authorization code" }),
+}).pipe(withStatics((s) => ({ zod: zod(s) })))
+export type FollowupCallbackInput = Schema.Schema.Type<typeof FollowupCallbackInput>
+
 export const OauthMissing = NamedError.create("ProviderAuthOauthMissing", z.object({ providerID: ProviderID.zod }))
 
 export const OauthCodeMissing = NamedError.create(
@@ -78,6 +102,21 @@ export const OauthCodeMissing = NamedError.create(
 )
 
 export const OauthCallbackFailed = NamedError.create("ProviderAuthOauthCallbackFailed", z.object({}))
+
+export const OauthFollowupMissing = NamedError.create(
+  "ProviderAuthOauthFollowupMissing",
+  z.object({ providerID: ProviderID.zod }),
+)
+
+export const OauthFollowupUnavailable = NamedError.create(
+  "ProviderAuthOauthFollowupUnavailable",
+  z.object({ providerID: ProviderID.zod }),
+)
+
+export const OauthFollowupFailed = NamedError.create(
+  "ProviderAuthOauthFollowupFailed",
+  z.object({ providerID: ProviderID.zod }),
+)
 
 export const ValidationFailed = NamedError.create(
   "ProviderAuthValidationFailed",
@@ -92,6 +131,9 @@ export type Error =
   | InstanceType<typeof OauthMissing>
   | InstanceType<typeof OauthCodeMissing>
   | InstanceType<typeof OauthCallbackFailed>
+  | InstanceType<typeof OauthFollowupMissing>
+  | InstanceType<typeof OauthFollowupUnavailable>
+  | InstanceType<typeof OauthFollowupFailed>
   | InstanceType<typeof ValidationFailed>
 
 type Hook = NonNullable<Hooks["auth"]>
@@ -104,11 +146,19 @@ export interface Interface {
     } & AuthorizeInput,
   ) => Effect.Effect<Authorization | undefined, Error>
   readonly callback: (input: { providerID: ProviderID } & CallbackInput) => Effect.Effect<void, Error>
+  readonly followupAuthorize: (
+    input: { providerID: ProviderID } & FollowupAuthorizeInput,
+  ) => Effect.Effect<FollowupAuthorization | undefined, Error>
+  readonly followupCallback: (input: { providerID: ProviderID } & FollowupCallbackInput) => Effect.Effect<void, Error>
 }
+
+type FollowupSource = { message: string; authorize(): Promise<AuthOAuthFollowup | null> }
 
 interface State {
   hooks: Record<ProviderID, Hook>
   pending: Map<ProviderID, AuthOAuthResult>
+  followupPending: Map<ProviderID, FollowupSource>
+  followupActive: Map<ProviderID, AuthOAuthFollowup>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ProviderAuth") {}
@@ -130,6 +180,8 @@ export const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> =
             ),
           ),
           pending: new Map<ProviderID, AuthOAuthResult>(),
+          followupPending: new Map<ProviderID, FollowupSource>(),
+          followupActive: new Map<ProviderID, AuthOAuthFollowup>(),
         }
       }),
     )
@@ -187,11 +239,12 @@ export const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> =
         url: result.url,
         method: result.method,
         instructions: result.instructions,
+        ...(result.followup ? { followup: { message: result.followup.message } } : {}),
       }
     })
 
     const callback = Effect.fn("ProviderAuth.callback")(function* (input: { providerID: ProviderID } & CallbackInput) {
-      const pending = (yield* InstanceState.get(state)).pending
+      const { pending, followupPending, followupActive } = yield* InstanceState.get(state)
       const match = pending.get(input.providerID)
       if (!match) return yield* Effect.fail(new OauthMissing({ providerID: input.providerID }))
       if (match.method === "code" && !input.code) {
@@ -220,9 +273,99 @@ export const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> =
           ...extra,
         })
       }
+
+      // Reset any previous follow-up state for this provider and stage the new one.
+      followupActive.delete(input.providerID)
+      if (match.followup) {
+        followupPending.set(input.providerID, {
+          message: match.followup.message,
+          authorize: match.followup.authorize,
+        })
+      } else {
+        followupPending.delete(input.providerID)
+      }
     })
 
-    return Service.of({ methods, authorize, callback })
+    const followupAuthorize = Effect.fn("ProviderAuth.followupAuthorize")(function* (
+      input: { providerID: ProviderID } & FollowupAuthorizeInput,
+    ) {
+      const { followupPending, followupActive } = yield* InstanceState.get(state)
+      const source = followupPending.get(input.providerID)
+      if (!source) {
+        return yield* Effect.fail(new OauthFollowupMissing({ providerID: input.providerID }))
+      }
+
+      const authorized = yield* Effect.promise(() => source.authorize())
+      if (!authorized) {
+        return yield* Effect.fail(new OauthFollowupUnavailable({ providerID: input.providerID }))
+      }
+
+      followupActive.set(input.providerID, authorized)
+      return {
+        url: authorized.url,
+        method: authorized.method,
+        instructions: authorized.instructions,
+      }
+    })
+
+    const followupCallback = Effect.fn("ProviderAuth.followupCallback")(function* (
+      input: { providerID: ProviderID } & FollowupCallbackInput,
+    ) {
+      const { followupActive, followupPending } = yield* InstanceState.get(state)
+      const match = followupActive.get(input.providerID)
+      if (!match) {
+        return yield* Effect.fail(new OauthFollowupMissing({ providerID: input.providerID }))
+      }
+      if (match.method === "code" && !input.code) {
+        return yield* Effect.fail(new OauthCodeMissing({ providerID: input.providerID }))
+      }
+
+      const result = yield* Effect.promise(() =>
+        match.method === "code" ? match.callback(input.code!) : match.callback(),
+      )
+      if (!result || result.type !== "success") {
+        return yield* Effect.fail(new OauthFollowupFailed({ providerID: input.providerID }))
+      }
+
+      const providerID = (result.provider as ProviderID | undefined) ?? input.providerID
+
+      if (result.auth.type === "api") {
+        yield* auth.set(providerID, {
+          type: "api",
+          key: result.auth.key,
+        })
+        followupActive.delete(input.providerID)
+        followupPending.delete(input.providerID)
+        return
+      }
+
+      const existing = yield* auth.get(providerID)
+      const current = existing && existing.type === "oauth" ? existing : undefined
+
+      const refresh = result.auth.refresh ?? current?.refresh
+      const access = result.auth.access ?? current?.access
+      const expires = result.auth.expires ?? current?.expires
+      if (refresh === undefined || access === undefined || expires === undefined) {
+        return yield* Effect.fail(new OauthFollowupFailed({ providerID: input.providerID }))
+      }
+
+      yield* auth.set(providerID, {
+        type: "oauth",
+        access,
+        refresh,
+        expires,
+        ...(current?.usage ? { usage: current.usage } : {}),
+        ...(current?.accountId ? { accountId: current.accountId } : {}),
+        ...(current?.enterpriseUrl ? { enterpriseUrl: current.enterpriseUrl } : {}),
+        ...(result.auth.usage ? { usage: result.auth.usage } : {}),
+        ...(result.auth.accountId ? { accountId: result.auth.accountId } : {}),
+        ...(result.auth.enterpriseUrl ? { enterpriseUrl: result.auth.enterpriseUrl } : {}),
+      })
+      followupActive.delete(input.providerID)
+      followupPending.delete(input.providerID)
+    })
+
+    return Service.of({ methods, authorize, callback, followupAuthorize, followupCallback })
   }),
 )
 

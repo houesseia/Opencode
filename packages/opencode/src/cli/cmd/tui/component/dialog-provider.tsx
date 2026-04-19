@@ -181,7 +181,7 @@ function AutoMethod(props: AutoMethodProps) {
     }
     await sdk.client.instance.dispose()
     await sync.bootstrap()
-    dialog.replace(() => <DialogModel providerID={props.providerID} />)
+    await promptFollowup(props.providerID, props.index, props.authorization, dialog, sdk, sync, toast)
   })
 
   return (
@@ -217,6 +217,7 @@ function CodeMethod(props: CodeMethodProps) {
   const sdk = useSDK()
   const sync = useSync()
   const dialog = useDialog()
+  const toast = useToast()
   const [error, setError] = createSignal(false)
 
   return (
@@ -232,7 +233,7 @@ function CodeMethod(props: CodeMethodProps) {
         if (!error) {
           await sdk.client.instance.dispose()
           await sync.bootstrap()
-          dialog.replace(() => <DialogModel providerID={props.providerID} />)
+          await promptFollowup(props.providerID, props.index, props.authorization, dialog, sdk, sync, toast)
           return
         }
         setError(true)
@@ -357,4 +358,171 @@ async function PromptsMethod(props: PromptsMethodProps) {
     inputs[prompt.key] = value
   }
   return inputs
+}
+
+async function promptFollowup(
+  providerID: string,
+  method: number,
+  authorization: ProviderAuthAuthorization,
+  dialog: ReturnType<typeof useDialog>,
+  sdk: ReturnType<typeof useSDK>,
+  sync: ReturnType<typeof useSync>,
+  toast: ReturnType<typeof useToast>,
+) {
+  const followup = authorization.followup
+  if (!followup) {
+    dialog.replace(() => <DialogModel providerID={providerID} />)
+    return
+  }
+
+  const enable = await new Promise<boolean | null>((resolve) => {
+    dialog.replace(
+      () => (
+        <DialogSelect
+          title={followup.message}
+          options={[
+            { title: "No", value: false },
+            { title: "Yes", value: true },
+          ]}
+          onSelect={(option) => resolve(option.value as boolean)}
+        />
+      ),
+      () => resolve(null),
+    )
+  })
+
+  if (!enable) {
+    dialog.replace(() => <DialogModel providerID={providerID} />)
+    return
+  }
+
+  const authorizeResult = await sdk.client.provider.oauth.followup.authorize({
+    providerID,
+    method,
+  })
+  if (authorizeResult.error || !authorizeResult.data) {
+    toast.show({
+      variant: "error",
+      message: "Follow-up authorization is unavailable right now",
+    })
+    dialog.replace(() => <DialogModel providerID={providerID} />)
+    return
+  }
+
+  const data = authorizeResult.data
+  if (data.method === "auto") {
+    dialog.replace(() => (
+      <FollowupAutoMethod providerID={providerID} method={method} title={followup.message} authorization={data} />
+    ))
+    return
+  }
+
+  dialog.replace(() => (
+    <FollowupCodeMethod providerID={providerID} method={method} title={followup.message} authorization={data} />
+  ))
+}
+
+interface FollowupAutoMethodProps {
+  providerID: string
+  method: number
+  title: string
+  authorization: { url: string; method: "auto" | "code"; instructions: string }
+}
+function FollowupAutoMethod(props: FollowupAutoMethodProps) {
+  const { theme } = useTheme()
+  const sdk = useSDK()
+  const dialog = useDialog()
+  const sync = useSync()
+  const toast = useToast()
+
+  useKeyboard((evt) => {
+    if (evt.name === "c" && !evt.ctrl && !evt.meta) {
+      const code = props.authorization.instructions.match(/[A-Z0-9]{4}-[A-Z0-9]{4,5}/)?.[0] ?? props.authorization.url
+      Clipboard.copy(code)
+        .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+        .catch(toast.error)
+    }
+  })
+
+  onMount(async () => {
+    const result = await sdk.client.provider.oauth.followup.callback({
+      providerID: props.providerID,
+      method: props.method,
+    })
+    if (result.error) {
+      toast.show({ variant: "error", message: "Follow-up did not complete" })
+      dialog.replace(() => <DialogModel providerID={props.providerID} />)
+      return
+    }
+    await sdk.client.instance.dispose()
+    await sync.bootstrap()
+    dialog.replace(() => <DialogModel providerID={props.providerID} />)
+  })
+
+  return (
+    <box paddingLeft={2} paddingRight={2} gap={1} paddingBottom={1}>
+      <box flexDirection="row" justifyContent="space-between">
+        <text attributes={TextAttributes.BOLD} fg={theme.text}>
+          {props.title}
+        </text>
+        <text fg={theme.textMuted} onMouseUp={() => dialog.clear()}>
+          esc
+        </text>
+      </box>
+      <box gap={1}>
+        <Link href={props.authorization.url} fg={theme.primary} />
+        <text fg={theme.textMuted}>{props.authorization.instructions}</text>
+      </box>
+      <text fg={theme.textMuted}>Waiting for follow-up authorization...</text>
+      <text fg={theme.text}>
+        c <span style={{ fg: theme.textMuted }}>copy</span>
+      </text>
+    </box>
+  )
+}
+
+interface FollowupCodeMethodProps {
+  providerID: string
+  method: number
+  title: string
+  authorization: { url: string; method: "auto" | "code"; instructions: string }
+}
+function FollowupCodeMethod(props: FollowupCodeMethodProps) {
+  const { theme } = useTheme()
+  const sdk = useSDK()
+  const sync = useSync()
+  const dialog = useDialog()
+  const toast = useToast()
+  const [error, setError] = createSignal(false)
+
+  return (
+    <DialogPrompt
+      title={props.title}
+      placeholder="Authorization code"
+      onConfirm={async (value) => {
+        const { error } = await sdk.client.provider.oauth.followup.callback({
+          providerID: props.providerID,
+          method: props.method,
+          code: value,
+        })
+        if (!error) {
+          await sdk.client.instance.dispose()
+          await sync.bootstrap()
+          dialog.replace(() => <DialogModel providerID={props.providerID} />)
+          return
+        }
+        toast.show({ variant: "error", message: "Follow-up did not complete" })
+        setError(true)
+      }}
+      description={() => (
+        <box gap={1}>
+          <text fg={theme.textMuted}>{props.authorization.instructions}</text>
+          <Link href={props.authorization.url} fg={theme.primary} />
+          <Show when={error()}>
+            <text fg={theme.error}>Invalid code</text>
+          </Show>
+        </box>
+      )}
+    />
+  )
 }

@@ -154,5 +154,79 @@ export const ProviderRoutes = lazy(() =>
           })
           return true
         }),
+    )
+    .post(
+      "/:providerID/oauth/followup/authorize",
+      describeRoute({
+        summary: "OAuth followup authorize",
+        description: "Start an optional follow-up OAuth step after a successful main OAuth login.",
+        operationId: "provider.oauth.followup.authorize",
+        responses: {
+          200: {
+            description: "Follow-up authorization info",
+            content: {
+              "application/json": {
+                schema: resolver(ProviderAuth.FollowupAuthorization.zod.optional()),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          providerID: ProviderID.zod.meta({ description: "Provider ID" }),
+        }),
+      ),
+      validator("json", ProviderAuth.FollowupAuthorizeInput.zod),
+      async (c) =>
+        jsonRequest("ProviderRoutes.oauth.followup.authorize", c, function* () {
+          const providerID = c.req.valid("param").providerID
+          const { method } = c.req.valid("json")
+          const svc = yield* ProviderAuth.Service
+          return yield* svc.followupAuthorize({
+            providerID,
+            method,
+          })
+        }),
+    )
+    .post(
+      "/:providerID/oauth/followup/callback",
+      describeRoute({
+        summary: "OAuth followup callback",
+        description: "Handle the callback from an optional follow-up OAuth step and merge credentials.",
+        operationId: "provider.oauth.followup.callback",
+        responses: {
+          200: {
+            description: "Follow-up callback processed successfully",
+            content: {
+              "application/json": {
+                schema: resolver(z.boolean()),
+              },
+            },
+          },
+          ...errors(400),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          providerID: ProviderID.zod.meta({ description: "Provider ID" }),
+        }),
+      ),
+      validator("json", ProviderAuth.FollowupCallbackInput.zod),
+      async (c) =>
+        jsonRequest("ProviderRoutes.oauth.followup.callback", c, function* () {
+          const providerID = c.req.valid("param").providerID
+          const { method, code } = c.req.valid("json")
+          const svc = yield* ProviderAuth.Service
+          yield* svc.followupCallback({
+            providerID,
+            method,
+            code,
+          })
+          return true
+        }),
     ),
 )

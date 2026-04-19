@@ -165,6 +165,10 @@ export type AuthHook = {
 export type AuthOAuthResult = { url: string; instructions: string } & (
   | {
       method: "auto"
+      followup?: {
+        message: string
+        authorize(): Promise<AuthOAuthFollowup | null>
+      }
       callback(): Promise<
         | ({
             type: "success"
@@ -174,8 +178,9 @@ export type AuthOAuthResult = { url: string; instructions: string } & (
                 refresh: string
                 access: string
                 expires: number
-                accountId?: string
+                usage?: string
                 enterpriseUrl?: string
+                accountId?: string
               }
             | { key: string }
           ))
@@ -186,6 +191,10 @@ export type AuthOAuthResult = { url: string; instructions: string } & (
     }
   | {
       method: "code"
+      followup?: {
+        message: string
+        authorize(): Promise<AuthOAuthFollowup | null>
+      }
       callback(code: string): Promise<
         | ({
             type: "success"
@@ -195,11 +204,61 @@ export type AuthOAuthResult = { url: string; instructions: string } & (
                 refresh: string
                 access: string
                 expires: number
-                accountId?: string
+                usage?: string
                 enterpriseUrl?: string
+                accountId?: string
               }
             | { key: string }
           ))
+        | {
+            type: "failed"
+          }
+      >
+    }
+)
+
+export type AuthOAuthFollowup = { url: string; instructions: string } & (
+  | {
+      method: "auto"
+      callback(): Promise<
+        | {
+            type: "success"
+            provider?: string
+            auth:
+              | {
+                  type: "oauth"
+                  refresh?: string
+                  access?: string
+                  expires?: number
+                  usage?: string
+                  enterpriseUrl?: string
+                  accountId?: string
+                }
+              | { type: "api"; key: string }
+          }
+        | {
+            type: "failed"
+          }
+      >
+    }
+  | {
+      method: "code"
+      callback(code: string): Promise<
+        | {
+            type: "success"
+            provider?: string
+            auth:
+              | {
+                  type: "oauth"
+                  refresh?: string
+                  access?: string
+                  expires?: number
+                  usage?: string
+                  enterpriseUrl?: string
+                  accountId?: string
+                }
+              | { type: "api"; key: string }
+          }
         | {
             type: "failed"
           }
