@@ -11,6 +11,8 @@ import { EffectFlock } from "@opencode-ai/shared/util/effect-flock"
 
 import { makeRuntime } from "../effect/runtime"
 
+import { $ } from "bun"
+
 export class InstallFailedError extends Schema.TaggedErrorClass<InstallFailedError>()("NpmInstallFailedError", {
   add: Schema.Array(Schema.String).pipe(Schema.optional),
   dir: Schema.String,
@@ -77,6 +79,15 @@ export const layer = Layer.effect(
     const fs = yield* FileSystem.FileSystem
     const flock = yield* EffectFlock.Service
     const directory = (pkg: string) => path.join(global.cache, "packages", sanitize(pkg))
+
+    let cachedRegistry: string | undefined
+    const getRegistry = async () => {
+      if (cachedRegistry) return cachedRegistry
+      const result = await $`npm config get registry`.text().catch(() => "https://registry.npmjs.org")
+      cachedRegistry = (result.trim() || "https://registry.npmjs.org").replace(/\/$/, "")
+      return cachedRegistry
+    }
+
     const reify = (input: { dir: string; add?: string[] }) =>
       Effect.gen(function* () {
         yield* flock.acquire(`npm-install:${input.dir}`)
@@ -109,8 +120,9 @@ export const layer = Layer.effect(
       )
 
     const outdated = Effect.fn("Npm.outdated")(function* (pkg: string, cachedVersion: string) {
+      const registry = yield* Effect.promise(() => getRegistry())
       const response = yield* Effect.tryPromise({
-        try: () => fetch(`https://registry.npmjs.org/${pkg}`),
+        try: () => fetch(`${registry}/${pkg}`),
         catch: () => undefined,
       }).pipe(Effect.orElseSucceed(() => undefined))
 
