@@ -2,7 +2,7 @@ import { useDialog } from "@tui/ui/dialog"
 import { DialogSelect } from "@tui/ui/dialog-select"
 import { useRoute } from "@tui/context/route"
 import { useSync } from "@tui/context/sync"
-import { createMemo, createResource, createSignal, onMount } from "solid-js"
+import { createMemo, createResource, createSignal, onMount, type JSX } from "solid-js"
 import { Locale } from "@/util"
 import { useProject } from "@tui/context/project"
 import { useKeybind } from "../context/keybind"
@@ -126,13 +126,15 @@ export function DialogSessionList() {
           workspaceStatus = project.workspace.status(x.workspaceID) || "error"
         }
 
-        let footer = ""
+        let footer: JSX.Element | string | undefined
+        let reservedWidth: number | undefined
         if (Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
           if (x.workspaceID) {
             let desc = "unknown"
             if (workspace) {
               desc = `${workspace.type}: ${workspace.name}`
             }
+            reservedWidth = desc.length + 3
 
             footer = (
               <>
@@ -165,6 +167,7 @@ export function DialogSessionList() {
           value: x.id,
           category,
           footer,
+          reservedWidth,
           gutter: isWorking ? <Spinner /> : undefined,
         }
       })
@@ -179,6 +182,7 @@ export function DialogSessionList() {
       title="Sessions"
       options={options()}
       skipFilter={true}
+      maxLines={2}
       current={currentSessionID()}
       onFilter={setSearch}
       onMove={() => {
